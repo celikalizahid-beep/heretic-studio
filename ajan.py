@@ -1134,13 +1134,22 @@ class AjanYoneticisi:
         yol = self._goose / "sohbetler.json"
         if not yol.exists():
             return []
+        ham = None
+        for deneme in range(3):
+            try:
+                ham = yol.read_text(encoding="utf-8")
+                break
+            except OSError as e:
+                if deneme == 2:   # geçerli olabilecek dosyayı kenara koyma
+                    raise RuntimeError(f"sohbetler.json okunamadı: {e}")
+                time.sleep(0.1)
         try:
-            veri = json.loads(yol.read_text(encoding="utf-8"))
+            veri = json.loads(ham)
             if not isinstance(veri, list):
                 raise ValueError("liste değil")
             return [d for d in veri if isinstance(d, dict) and isinstance(d.get("no"), int)
                     and d.get("session_id") and d.get("klasor")]
-        except (OSError, ValueError):
+        except ValueError:
             try:
                 os.replace(yol, yol.with_name(f"sohbetler.json.bozuk-{time.strftime('%Y%m%d-%H%M%S')}"))
             except OSError:
@@ -1188,6 +1197,7 @@ class AjanYoneticisi:
             self._tur = None
             self._aktif_no = None
         self._durum_yayinla("baglaniyor")
+        ist = None
         try:
             self._goose.mkdir(parents=True, exist_ok=True)
             self._sohbetler = self._sohbetleri_oku()
@@ -1204,7 +1214,12 @@ class AjanYoneticisi:
                              lambda m, n=nesil: self._bildirim(m, n),
                              lambda m, n=nesil: self._istek(m, n))
             with self._kilit:
-                self._istemci = ist
+                eski = nesil != self._nesil or self._kapali
+                if not eski:
+                    self._istemci = ist
+            if eski:   # baslat sürerken kapat/baslat araya girdi: bu istemci artık kimsenin
+                ist.kapat()
+                return
             ist.istek_gonder("initialize", {"protocolVersion": 1, "clientCapabilities": {}}, 60)
         except Exception as e:
             with self._kilit:
@@ -1212,6 +1227,8 @@ class AjanYoneticisi:
             if gecerli:
                 self._istemci_birak()
                 self._durum_yayinla("hata", str(e) or "Goose başlatılamadı")
+            elif ist is not None:
+                threading.Thread(target=ist.kapat, daemon=True).start()
             return
         with self._kilit:
             if self._kapali or nesil != self._nesil or self._durum == "hata":
@@ -1441,7 +1458,7 @@ class AjanYoneticisi:
             self._yanit_sec(ist, acp_id, secenekler, "reject_once")
             return
         with self._kilit:
-            iptal = no in self._iptal or self._tur is None
+            iptal = no in self._iptal or self._tur != no
         if iptal:
             ist.yanitla(acp_id, {"outcome": {"outcome": "cancelled"}})
             self._olay({"type": "ajan_karar", "no": no, "id": tid, "karar": "iptal"})
@@ -1450,22 +1467,27 @@ class AjanYoneticisi:
             bilgi = (self._araclar.get((no, tid)) or {}) if tid else {}
         baslik = tc.get("title") or bilgi.get("baslik") or ""
         girdi = tc.get("rawInput") if tc.get("rawInput") is not None else bilgi.get("girdi")
-        ad_bildirim = str(bilgi.get("arac") or "")
+        # yalnızca gerçek _meta adları güvenilir; başlıktan türetilen ad "hep" için sayılmaz
+        ad_bildirim = str(bilgi.get("meta") or "")
         ad_istek = _arac_adi_meta(tc)
-        arac = ad_bildirim or ad_istek or _ilk_kelime(baslik)
+        arac = ad_istek or ad_bildirim or _ilk_kelime(baslik)
         supheli = (not (ad_bildirim or ad_istek)) or bool(ad_bildirim and ad_istek and ad_bildirim != ad_istek)
         with self._kilit:
             hep = set() if supheli or not arac else set(self._hep.get(no, ()))
         karar = degerlendir(arac, girdi if girdi is not None else {}, Path(s["klasor"]),
                             self._kurallar or {}, hep)
-        if karar.tur == "ret":
-            self._yanit_sec(ist, acp_id, secenekler, "reject_once")
-            self._olay({"type": "ajan_karar", "no": no, "id": tid, "karar": "otomatik_ret",
-                        "neden": karar.neden})
-        elif karar.tur == "kabul":
-            self._yanit_sec(ist, acp_id, secenekler, "allow_once")
-            self._olay({"type": "ajan_karar", "no": no, "id": tid, "karar": "otomatik_kabul",
-                        "neden": karar.neden})
+        if karar.tur in ("ret", "kabul"):
+            with self._kilit:   # durdur() ile yarış: karar + yanıt aynı kilit altında
+                if nesil != self._nesil or self._kapali:
+                    return
+                if no in self._iptal or self._tur != no:
+                    ist.yanitla(acp_id, {"outcome": {"outcome": "cancelled"}})
+                    sonuc, neden = "iptal", ""
+                else:
+                    self._yanit_sec(ist, acp_id, secenekler, "reject_once" if karar.tur == "ret" else "allow_once")
+                    sonuc, neden = ("otomatik_ret" if karar.tur == "ret" else "otomatik_kabul"), karar.neden
+                self._olay({"type": "ajan_karar", "no": no, "id": tid, "karar": sonuc, "neden": neden}
+                           if neden else {"type": "ajan_karar", "no": no, "id": tid, "karar": sonuc})
         else:
             istek_id = uuid.uuid4().hex
             b = {"acp_id": acp_id, "secenekler": secenekler, "no": no, "tid": tid, "arac": arac,
@@ -1475,7 +1497,7 @@ class AjanYoneticisi:
             with self._kilit:
                 if nesil != self._nesil or self._kapali or self._durum == "hata":
                     return
-                if no in self._iptal or self._tur is None:
+                if no in self._iptal or self._tur != no:
                     iptal = True
                 else:
                     self._bekleyen[istek_id] = b
@@ -1538,17 +1560,18 @@ class AjanYoneticisi:
         elif tur == "tool_call":
             tid = u.get("toolCallId")
             baslik = u.get("title") or ""
-            arac = ((((u.get("_meta") or {}).get("goose") or {}).get("toolCall") or {}).get("toolName")
-                    or _ilk_kelime(baslik))
+            meta = _arac_adi_meta(u)
+            arac = meta or _ilk_kelime(baslik)
             girdi = u.get("rawInput")
             with self._kilit:
-                self._araclar[(no, tid)] = {"arac": arac, "girdi": girdi, "baslik": baslik, "cikti": ""}
+                self._araclar[(no, tid)] = {"arac": arac, "meta": meta, "girdi": girdi,
+                                            "baslik": baslik, "cikti": ""}
             self._olay({"type": "ajan_arac", "no": no, "id": tid, "baslik": baslik, "arac": arac,
                         "girdi": girdi, "durum": "pending"})
         elif tur == "tool_call_update":
             tid = u.get("toolCallId")
             with self._kilit:
-                bilgi = self._araclar.setdefault((no, tid), {"arac": "", "girdi": None, "baslik": "", "cikti": ""})
+                bilgi = self._araclar.setdefault((no, tid), {"arac": "", "meta": "", "girdi": None, "baslik": "", "cikti": ""})
                 chunks = ((((u.get("_meta") or {}).get("toolNotification") or {}).get("params") or {})
                           .get("chunks") or [])
                 for c in chunks:

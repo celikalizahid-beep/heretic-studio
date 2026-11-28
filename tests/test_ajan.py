@@ -261,21 +261,109 @@ class AjanTestleri(unittest.TestCase):
         self.y.izin_cevapla(self.bul("ajan_izin")[1]["istek_id"], "ret")
         self.assertTrue(self.bekle(lambda: self.bul("ajan_tur_bitti")))
 
+    def _el_istegi(self, no, sid, komut, tid="x1", arac="shell"):
+        self.y._tur = no
+        self.y._istek({"id": "el-" + tid, "method": "session/request_permission", "params": {
+            "sessionId": sid, "toolCall": {"toolCallId": tid, "title": arac, "rawInput": {"command": komut},
+                                           "_meta": {"goose": {"toolCall": {"toolName": arac}}}},
+            "options": SECENEKLER}}, self.y._nesil)
+        self.y._tur = None
+
     def test_hep_sohbetler_arasi_gecmez(self):
-        ad = arac_adimlari("shell", {"command": "dotnet build"}) + \
-            arac_adimlari("shell", {"command": "dotnet build"}, tid="t2", sid="s2") + \
-            arac_adimlari("shell", {"command": "dotnet test"}, tid="t3")
-        self.baslat({"prompt": ad})
+        self.baslat({"prompt": []})
         self.y.yeni()
         self.y.yeni()
-        self.y.gonder(1, "x")
+        self._el_istegi(1, "s1", "dotnet build")
+        iz = self.bul("ajan_izin")[0]
+        self.y.izin_cevapla(iz["istek_id"], "hep")
+        self._el_istegi(1, "s1", "dotnet test", tid="x2")
+        self.assertEqual(self.bul("ajan_karar")[-1]["karar"], "otomatik_kabul")
+        self._el_istegi(2, "s2", "dotnet test", tid="x3")
+        self.assertEqual(len(self.bul("ajan_izin")), 2)
+        self.assertEqual(self.bul("ajan_izin")[1]["no"], 2)
+
+    def test_baska_sohbetin_istegi_iptal(self):
+        self.baslat({"prompt": []})
+        self.y.yeni()
+        self.y.yeni()
+        self.y._tur = 1
+        self.y._istek({"id": "q", "method": "session/request_permission", "params": {
+            "sessionId": "s2", "toolCall": {"toolCallId": "z", "title": "shell", "rawInput": {"command": "a"}},
+            "options": SECENEKLER}}, self.y._nesil)
+        self.y._tur = None
+        self.assertEqual(self.bul("ajan_izin"), [])
+        self.assertEqual(self.bul("ajan_karar")[-1]["karar"], "iptal")
+
+    def test_baslik_adi_hep_icin_guvenilmez(self):
+        ad = arac_adimlari("", {"command": "dotnet build"}, baslik="dotnet build") + \
+            arac_adimlari("", {"command": "dotnet build"}, baslik="dotnet build", tid="t2")
+        self.tur(ad)
         self.assertTrue(self.bekle(lambda: self.bul("ajan_izin")))
-        self.y.izin_cevapla(self.bul("ajan_izin")[0]["istek_id"], "hep")
+        iz = self.bul("ajan_izin")[0]
+        self.assertTrue(iz["hep_gizli"])
+        self.y.izin_cevapla(iz["istek_id"], "hep")
         self.assertTrue(self.bekle(lambda: len(self.bul("ajan_izin")) == 2))
-        self.assertEqual(self.bul("ajan_izin")[1]["no"], 2)   # sohbet 2'de hep geçmedi
-        self.y.izin_cevapla(self.bul("ajan_izin")[1]["istek_id"], "ret")
+        self.assertEqual(self.y._hep, {})
+        self.y.durdur()
         self.assertTrue(self.bekle(lambda: self.bul("ajan_tur_bitti")))
-        self.assertEqual([k["karar"] for k in self.bul("ajan_karar")][-1], "otomatik_kabul")  # sohbet 1'de geçti
+
+    def test_ad_uyusmazligi(self):
+        ad = arac_adimlari("shell", {"command": "dotnet build"})
+        ad[1]["izin"]["toolCall"]["_meta"] = {"goose": {"toolCall": {"toolName": "edit"}}}
+        ad += arac_adimlari("shell", {"command": "dotnet build"}, tid="t2")
+        ad[3]["izin"]["toolCall"]["_meta"] = {"goose": {"toolCall": {"toolName": "edit"}}}
+        self.tur(ad)
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_izin")))
+        iz = self.bul("ajan_izin")[0]
+        self.assertTrue(iz["hep_gizli"])
+        self.assertEqual(iz["arac"], "edit")   # isteğin kendi adı
+        self.y.izin_cevapla(iz["istek_id"], "hep")
+        self.assertTrue(self.bekle(lambda: len(self.bul("ajan_izin")) == 2))
+        self.assertEqual(self.y._hep, {})
+        self.y.durdur()
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_tur_bitti")))
+
+    def test_gec_callback_eski_nesil(self):
+        self.baslat()
+        eski = self.y._nesil
+        self.y.baslat(self.tmp, "http://127.0.0.1:1", "m", 4096, komut=[sys.executable, SAHTE])
+        self.y._bildirim({"method": "_kapandi", "kod": 1}, eski)
+        self.assertEqual(self.y.bilgi()["durum"], "bagli")
+        self.y._istek({"id": "i", "method": "session/request_permission", "params": {"sessionId": "s1"}}, eski)
+        self.assertFalse(self.y.izin_bekliyor())
+
+    def test_eski_istemci_kapatilir(self):
+        olusan = []
+        y = self.y
+
+        class Araya(ajan.AcpIstemci):
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                olusan.append(self)
+                y._nesil += 1   # baslat sürerken başka bir baslat/kapat araya girdi
+        eski = ajan.AcpIstemci
+        ajan.AcpIstemci = Araya
+        self.addCleanup(setattr, ajan, "AcpIstemci", eski)
+        self.y.baslat(self.tmp, "http://127.0.0.1:1", "m", 4096, komut=[sys.executable, SAHTE])
+        self.assertIsNone(self.y._istemci)
+        self.assertEqual(len(olusan), 1)
+        self.assertFalse(olusan[0].canli())
+
+    def test_okuma_hatasi_dosyayi_kenara_koymaz(self):
+        g = self.tmp / "Goose"
+        g.mkdir()
+        (g / "sohbetler.json").write_text("[]", encoding="utf-8")
+        eski = Path.read_text
+
+        def bozuk(self_, *a, **k):
+            if self_.name == "sohbetler.json":
+                raise PermissionError("kilitli")
+            return eski(self_, *a, **k)
+        Path.read_text = bozuk
+        self.addCleanup(setattr, Path, "read_text", eski)
+        self.y.baslat(self.tmp, "http://127.0.0.1:1", "m", 4096, komut=[sys.executable, SAHTE])
+        self.assertEqual(self.y.bilgi()["durum"], "hata")
+        self.assertEqual(os.listdir(g), ["sohbetler.json"])
 
     def test_bos_arac_adi_asla_otomatik_kabul_olmaz(self):
         ad = arac_adimlari("", {"command": "dotnet build"}, baslik="") + \

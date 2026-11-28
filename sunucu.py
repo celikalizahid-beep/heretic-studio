@@ -153,6 +153,8 @@ MOTOR = YerelMotor(BUS.publish)
 AJAN = AjanYoneticisi(BUS.publish)
 KURULUM_KILIDI = threading.Lock()       # motor kurulumu sürerken tutulur
 AJAN_BASLAT_KILIDI = threading.Lock()   # AJAN.baslat çağrıları tek tek
+KAPANIYOR = threading.Event()           # uygulama kapanırken arka plan başlatmaları vazgeçer
+MOTOR_KURULUYOR_MESAJI = "Motor kuruluyor. Kurulum bitince tekrar deneyin."
 MOTOR_ACIK_MESAJI = "Yerel motor ekran kartını kullanıyor. Önce Ajan sekmesinden motoru kapatın."
 
 
@@ -808,7 +810,7 @@ def heretic_env(folder: Path, model: str):
 
 
 def gpu_cakismasi():
-    """Ekran kartını Heretic işi ya da transformers sohbeti tutuyorsa Türkçe mesaj döner."""
+    """JOB_LOCK altında çağrılmalı. Ekran kartını Heretic işi ya da transformers sohbeti tutuyorsa Türkçe mesaj döner."""
     if JOB and JOB.running() and getattr(JOB, "kind", None) != "kurulum":
         return "Heretic şu an ekran kartını kullanıyor. Önce işlemi bitirin ya da durdurun."
     if CHAT.active():
@@ -817,7 +819,8 @@ def gpu_cakismasi():
 
 
 def bekci_mesgul():
-    return bool(AJAN.tur_suruyor() or AJAN.izin_bekliyor() or KURULUM_KILIDI.locked())
+    return bool(AJAN.tur_suruyor() or AJAN.izin_bekliyor() or KURULUM_KILIDI.locked()
+                or AJAN_BASLAT_KILIDI.locked() or MOTOR.bilgi().get("durum") == "yukleniyor")
 
 
 def tam_sayi(body, anahtar, alt, ust):
@@ -868,15 +871,32 @@ def _ajan_hata(mesaj):
 def ajan_baslat_is(folder, yol, sahte):
     try:
         if sahte:
+            if KAPANIYOR.is_set():
+                return
             AJAN.baslat(folder, "http://127.0.0.1:1", "sahte", VARSAYILAN_BAGLAM,
                         komut=[sys.executable, str(APP_DIR / "tests" / "sahte_acp.py")],
                         ayarlar=AYARLAR)
+            if KAPANIYOR.is_set():
+                AJAN.kapat()
+            return
+        if KAPANIYOR.is_set():
             return
         if not MOTOR.aktif():
             ayar = gguf_ayar(proje_oku(folder), yol)
-            MOTOR.baslat(yol, ayar["baglam"], ayar["cpu_moe"])
+            with JOB_LOCK:  # kontrol + başlatma tek adımda; MOTOR.baslat durumu "yukleniyor" yapar
+                hata = gpu_cakismasi()
+                if not hata and KURULUM_KILIDI.locked():
+                    hata = MOTOR_KURULUYOR_MESAJI
+                if hata:
+                    return _ajan_hata(hata)
+                if KAPANIYOR.is_set():
+                    return
+                MOTOR.baslat(yol, ayar["baglam"], ayar["cpu_moe"])
         bitis = time.time() + 330
         while True:
+            if KAPANIYOR.is_set():
+                MOTOR.kapat()
+                return
             b = MOTOR.bilgi()
             if b["durum"] == "hazir":
                 break
@@ -885,7 +905,12 @@ def ajan_baslat_is(folder, yol, sahte):
             if time.time() > bitis:
                 return _ajan_hata("Motor zamanında hazır olmadı.")
             time.sleep(0.5)
+        if KAPANIYOR.is_set():
+            return
         AJAN.baslat(folder, MOTOR.url, b["model"], b["baglam"], ayarlar=AYARLAR)
+        if KAPANIYOR.is_set():  # temizle() AJAN.baslat sürerken çalıştıysa
+            AJAN.kapat()
+            MOTOR.kapat()
     except Exception as e:  # noqa: BLE001
         _ajan_hata(f"Ajan başlatılamadı: {e}")
     finally:
@@ -1062,11 +1087,8 @@ class Handler(BaseHTTPRequestHandler):
                     no = int((parse_qs(urlparse(self.path).query).get("no") or [""])[0])
                 except ValueError:
                     return self._json(400, {"hata": "Sohbet numarası geçersiz."})
-                try:
-                    gecmis = AJAN.gecmis(no)
-                except TypeError:  # ajan henüz başlatılmadı
-                    gecmis = []
-                self._json(200, {"gecmis": gecmis})
+                baslamadi = AJAN.bilgi().get("durum") == "durdu" and not AJAN.sohbetler()
+                self._json(200, {"gecmis": [] if baslamadi else AJAN.gecmis(no)})
             elif path == "/api/olaylar":
                 self._sse()
             else:
@@ -1124,7 +1146,18 @@ class Handler(BaseHTTPRequestHandler):
         if not self._local_only():
             return self._json(403, {"hata": "yasak"})
         path = urlparse(self.path).path
+        if self.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
+            return self._json(403, {"hata": "yasak"})
+        origin = self.headers.get("Origin")
+        if origin is not None:
+            port = self.server.server_address[1]
+            if origin not in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
+                return self._json(403, {"hata": "yasak"})
+        if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+            return self._json(415, {"hata": "İçerik türü application/json olmalı."})
         body = self._body()
+        if not isinstance(body, dict):
+            return self._json(400, {"hata": "İstek gövdesi bir JSON nesnesi olmalı."})
         try:
             if path == "/api/klasor":
                 yol = (body.get("yol") or "").strip().strip('"')
@@ -1155,8 +1188,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not folder:
                     return self._json(400, {"hata": "Önce Heretic klasörü seçin."})
                 if p.suffix.lower() == ".gguf":
+                    if not p.is_absolute():
+                        return self._json(400, {"hata": "GGUF yolu tam (mutlak) olmalı."})
                     if not p.is_file():
                         return self._json(400, {"hata": "GGUF dosyası bulunamadı."})
+                    p = p.resolve()
                 elif not p.exists() or not model_mi(p):
                     return self._json(400, {"hata": "Bu klasörde model bulunamadı (config.json ya da adapter_config.json yok)."})
                 data = proje_oku(folder)
@@ -1199,17 +1235,18 @@ class Handler(BaseHTTPRequestHandler):
                 BUS.publish({"type": "job", "job": None})
                 self._json(200, {"ok": True})
             elif path == "/api/sohbet/yukle":
-                if MOTOR.aktif():
-                    return self._json(409, {"hata": MOTOR_ACIK_MESAJI})
-                folder = aktif_klasor()
-                if not folder or not venv_python(folder).exists():
-                    return self._json(400, {"hata": "Heretic klasöründe venv bulunamadı."})
-                if JOB and JOB.running() and JOB.kind != "kurulum":
-                    return self._json(409, {"hata": "Heretic şu an ekran kartını kullanıyor. Önce işlemi bitirin ya da durdurun."})
-                yol = body.get("yol") or ""
-                if not Path(yol).exists():
-                    return self._json(400, {"hata": "Model klasörü bulunamadı."})
-                CHAT.start(folder, yol, bool(body.get("dort_bit")))
+                with JOB_LOCK:  # kontrol + başlatma tek adımda (motor/iş başlatmalarıyla yarışmasın)
+                    if MOTOR.aktif():
+                        return self._json(409, {"hata": MOTOR_ACIK_MESAJI})
+                    folder = aktif_klasor()
+                    if not folder or not venv_python(folder).exists():
+                        return self._json(400, {"hata": "Heretic klasöründe venv bulunamadı."})
+                    if JOB and JOB.running() and JOB.kind != "kurulum":
+                        return self._json(409, {"hata": "Heretic şu an ekran kartını kullanıyor. Önce işlemi bitirin ya da durdurun."})
+                    yol = body.get("yol") or ""
+                    if not Path(yol).exists():
+                        return self._json(400, {"hata": "Model klasörü bulunamadı."})
+                    CHAT.start(folder, yol, bool(body.get("dort_bit")))
                 self._json(200, {"ok": True})
             elif path == "/api/sohbet/gonder":
                 params = {
@@ -1243,15 +1280,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def _ajan_motor_post(self, path, body):
         if path == "/api/motor/kur":
-            tur = (body.get("tur") or MOTOR_VARSAYILAN_TUR)
+            tur = body.get("tur") or MOTOR_VARSAYILAN_TUR
+            if not isinstance(tur, str):
+                return self._json(400, {"hata": "Motor türü metin olmalı."})
             try:
                 paket_sec([], tur)
             except ValueError as e:
                 return self._json(400, {"hata": str(e)})
-            if MOTOR.aktif():
-                return self._json(409, {"hata": "Motor çalışırken yeniden kurulamaz. Önce motoru kapatın."})
-            if not KURULUM_KILIDI.acquire(blocking=False):
-                return self._json(409, {"hata": "Motor kurulumu zaten sürüyor."})
+            with JOB_LOCK:  # motor/ajan başlatmalarıyla aynı kilit: önce kilidi al, sonra durumu denetle
+                if not KURULUM_KILIDI.acquire(blocking=False):
+                    return self._json(409, {"hata": "Motor kurulumu zaten sürüyor."})
+                if MOTOR.aktif() or AJAN_BASLAT_KILIDI.locked():
+                    KURULUM_KILIDI.release()
+                    return self._json(409, {"hata": "Motor çalışırken ya da ajan başlatılırken yeniden kurulamaz. Önce motoru kapatın."})
             try:
                 threading.Thread(target=motor_kur_is, args=(tur,), daemon=True).start()
             except BaseException:
@@ -1262,9 +1303,8 @@ class Handler(BaseHTTPRequestHandler):
             folder = aktif_klasor()
             if not folder or not folder.exists():
                 return self._json(400, {"hata": "Önce bir Heretic klasörü seçin."})
-            hata = gpu_cakismasi()
-            if hata:
-                return self._json(409, {"hata": hata})
+            if KURULUM_KILIDI.locked():
+                return self._json(409, {"hata": MOTOR_KURULUYOR_MESAJI})
             yol = (body.get("yol") or "").strip().strip('"')
             if not yol or not gguf_mi(Path(yol)):
                 return self._json(400, {"hata": "GGUF dosyası bulunamadı."})
@@ -1277,8 +1317,16 @@ class Handler(BaseHTTPRequestHandler):
                 cpu_moe = tam_sayi(body, "cpu_moe", 0, 512)
             except ValueError as e:
                 return self._json(400, {"hata": str(e)})
-            AJAN.kapat()
-            MOTOR.baslat(yol, baglam, ayar["cpu_moe"] if cpu_moe is None else cpu_moe)
+            with JOB_LOCK:
+                hata = gpu_cakismasi()
+                if not hata and KURULUM_KILIDI.locked():
+                    hata = MOTOR_KURULUYOR_MESAJI
+                if not hata and AJAN_BASLAT_KILIDI.locked():
+                    hata = "Ajan başlatılıyor. Bitmesini bekleyin."
+                if hata:
+                    return self._json(409, {"hata": hata})
+                AJAN.kapat()
+                MOTOR.baslat(yol, baglam, ayar["cpu_moe"] if cpu_moe is None else cpu_moe)
             proje["son_gguf"] = yol
             proje_yaz(folder, proje)
             return self._json(200, {"ok": True})
@@ -1311,12 +1359,15 @@ class Handler(BaseHTTPRequestHandler):
             folder = aktif_klasor()
             if not folder or not folder.exists():
                 return self._json(400, {"hata": "Önce bir Heretic klasörü seçin."})
-            hata = gpu_cakismasi()
+            with JOB_LOCK:
+                hata = gpu_cakismasi()
             if hata:
                 return self._json(409, {"hata": hata})
             sahte = os.environ.get("HS_SAHTE_ACP") == "1"
             yol = None
             if not sahte:
+                if KURULUM_KILIDI.locked():
+                    return self._json(409, {"hata": MOTOR_KURULUYOR_MESAJI})
                 if llama_server_yolu() is None:
                     return self._json(400, {"hata": "Motor kurulu değil. Önce motoru kurun."})
                 yol = (body.get("yol") or "").strip().strip('"') or varsayilan_gguf(folder)
@@ -1324,6 +1375,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(400, {"hata": "GGUF modeli bulunamadı. Önce bir .gguf dosyası ekleyin."})
             if not AJAN_BASLAT_KILIDI.acquire(blocking=False):
                 return self._json(409, {"hata": "Ajan zaten başlatılıyor."})
+            if not sahte and KURULUM_KILIDI.locked():  # kur: önce kilit, sonra bu kilidi denetler (simetrik)
+                AJAN_BASLAT_KILIDI.release()
+                return self._json(409, {"hata": MOTOR_KURULUYOR_MESAJI})
             try:
                 threading.Thread(target=ajan_baslat_is, args=(folder, yol, sahte), daemon=True).start()
             except BaseException:
@@ -1333,8 +1387,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/ajan/yeni":
             try:
                 return self._json(200, {"ok": True, "sohbet": AJAN.yeni()})
-            except Exception as e:  # noqa: BLE001
+            except RuntimeError as e:  # ajan.py Türkçe mesajlar üretir
                 return self._json(409, {"hata": str(e) or "Sohbet açılamadı."})
+            except Exception:  # noqa: BLE001
+                import traceback
+                traceback.print_exc()
+                return self._json(409, {"hata": "Sohbet açılamadı."})
         if path in ("/api/ajan/ac", "/api/ajan/gonder"):
             try:
                 no = int(body.get("no"))
@@ -1378,6 +1436,7 @@ SERVER = None
 
 
 def temizle():
+    KAPANIYOR.set()
     try:
         CHAT.close()
     except Exception:

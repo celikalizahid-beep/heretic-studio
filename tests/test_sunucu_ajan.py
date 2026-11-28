@@ -103,12 +103,16 @@ class SunucuTemel(unittest.TestCase):
         sunucu.MOTOR = SahteMotor()
         sunucu.AJAN = SahteAjan()
         sunucu.JOB = None
+        sunucu.KAPANIYOR.clear()
+        self.addCleanup(sunucu.KAPANIYOR.clear)
 
-    def istek(self, yontem, yol, govde=None):
+    def istek(self, yontem, yol, govde=None, basliklar=None, ham=None):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
-            data = json.dumps(govde).encode("utf-8") if govde is not None else None
-            c.request(yontem, yol, body=data, headers={"Content-Type": "application/json"} if data else {})
+            data = ham if ham is not None else (json.dumps(govde).encode("utf-8") if govde is not None else None)
+            h = {"Content-Type": "application/json"} if data is not None else {}
+            h.update(basliklar or {})
+            c.request(yontem, yol, body=data, headers=h)
             r = c.getresponse()
             return r.status, json.loads(r.read().decode("utf-8"))
         finally:
@@ -119,6 +123,154 @@ class SunucuTemel(unittest.TestCase):
 
     def post(self, yol, govde=None):
         return self.istek("POST", yol, govde or {})
+
+
+class Guvenlik(SunucuTemel):
+    def origin(self):
+        return f"http://127.0.0.1:{self.port}"
+
+    def test_text_plain_415(self):
+        kod, _ = self.istek("POST", "/api/ajan/gonder", ham=b'{"no":1,"metin":"x"}',
+                            basliklar={"Content-Type": "text/plain"})
+        self.assertEqual(kod, 415)
+        self.assertEqual(sunucu.AJAN.cagrilar, [])
+
+    def test_yabanci_origin_403(self):
+        kod, _ = self.istek("POST", "/api/ajan/durdur", {}, {"Origin": "http://evil.example"})
+        self.assertEqual(kod, 403)
+        kod, _ = self.istek("POST", "/api/ajan/durdur", {}, {"Origin": f"http://127.0.0.1:{self.port + 1}"})
+        self.assertEqual(kod, 403)
+        self.assertEqual(sunucu.AJAN.cagrilar, [])
+
+    def test_cross_site_403(self):
+        kod, _ = self.istek("POST", "/api/ajan/durdur", {}, {"Sec-Fetch-Site": "cross-site"})
+        self.assertEqual(kod, 403)
+
+    def test_ayni_origin_json_tamam(self):
+        for o in (f"http://127.0.0.1:{self.port}", f"http://localhost:{self.port}"):
+            kod, _ = self.istek("POST", "/api/ajan/durdur", {}, {"Origin": o, "Sec-Fetch-Site": "same-origin"})
+            self.assertEqual(kod, 200)
+        kod, _ = self.istek("POST", "/api/ajan/durdur", {}, {"Content-Type": "application/json; charset=utf-8"})
+        self.assertEqual(kod, 200)
+
+    def test_json_nesnesi_degil_400(self):
+        kod, d = self.istek("POST", "/api/ajan/durdur", [1, 2])
+        self.assertEqual(kod, 400)
+        self.assertIn("hata", d)
+
+    def test_yabanci_host_403(self):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            c.putrequest("POST", "/api/ajan/durdur", skip_host=True)
+            c.putheader("Host", "evil.example")
+            c.putheader("Content-Type", "application/json")
+            c.putheader("Content-Length", "2")
+            c.endheaders(b"{}")
+            self.assertEqual(c.getresponse().status, 403)
+        finally:
+            c.close()
+        self.assertEqual(sunucu.AJAN.cagrilar, [])
+
+    def test_kur_tur_metin_degil_400(self):
+        self.assertEqual(self.post("/api/motor/kur", {"tur": ["cuda12"]})[0], 400)
+
+    def test_model_ekle_goreli_gguf_400(self):
+        (self.tmp / "g.gguf").write_bytes(b"0")
+        self.assertEqual(self.post("/api/model-ekle", {"yol": "g.gguf"})[0], 400)
+
+    def test_gecmis_ajan_baslamadiysa_bos(self):
+        sunucu.AJAN.sohbetler = lambda: []
+        kod, d = self.get("/api/ajan/gecmis?no=1")
+        self.assertEqual((kod, d), (200, {"gecmis": []}))
+
+    def test_yeni_beklenmeyen_hata_sizdirmaz(self):
+        def bozuk():
+            raise ValueError("gizli ayrıntı C:\\x")
+        sunucu.AJAN.yeni = bozuk
+        with mock.patch("traceback.print_exc"):
+            kod, d = self.post("/api/ajan/yeni")
+        self.assertEqual(kod, 409)
+        self.assertNotIn("gizli", d["hata"])
+
+
+class Yarislar(SunucuTemel):
+    def test_motor_baslat_kurulum_surerken_409(self):
+        g = self.tmp / "a.gguf"
+        g.write_bytes(b"0")
+        self.assertTrue(sunucu.KURULUM_KILIDI.acquire(False))
+        try:
+            kod, d = self.post("/api/motor/baslat", {"yol": str(g)})
+            self.assertEqual(kod, 409)
+            self.assertEqual(self.post("/api/ajan/baslat")[0], 409)
+        finally:
+            sunucu.KURULUM_KILIDI.release()
+        self.assertEqual(sunucu.MOTOR.cagrilar, [])
+        self.assertFalse(sunucu.AJAN_BASLAT_KILIDI.locked())
+
+    def test_kur_ajan_baslarken_409_ve_kilit_birakilir(self):
+        self.assertTrue(sunucu.AJAN_BASLAT_KILIDI.acquire(False))
+        try:
+            self.assertEqual(self.post("/api/motor/kur", {"tur": "cuda12"})[0], 409)
+        finally:
+            sunucu.AJAN_BASLAT_KILIDI.release()
+        self.assertFalse(sunucu.KURULUM_KILIDI.locked())
+
+    def test_motor_baslat_ajan_baslarken_409(self):
+        g = self.tmp / "a.gguf"
+        g.write_bytes(b"0")
+        self.assertTrue(sunucu.AJAN_BASLAT_KILIDI.acquire(False))
+        try:
+            with mock.patch.object(sunucu, "llama_server_yolu", return_value=Path("x.exe")):
+                self.assertEqual(self.post("/api/motor/baslat", {"yol": str(g)})[0], 409)
+        finally:
+            sunucu.AJAN_BASLAT_KILIDI.release()
+
+    def test_ajan_baslat_is_motor_baslatmadan_cakismayi_yeniden_denetler(self):
+        g = self.tmp / "a.gguf"
+        g.write_bytes(b"0")
+        sunucu.JOB = SahteIs()           # kapı geçildikten sonra başlayan iş
+        q = sunucu.BUS.subscribe()
+        self.addCleanup(sunucu.BUS.unsubscribe, q)
+        self.assertTrue(sunucu.AJAN_BASLAT_KILIDI.acquire(False))
+        sunucu.ajan_baslat_is(self.tmp, str(g), False)   # kilidi kendisi bırakır
+        self.assertEqual(sunucu.MOTOR.cagrilar, [])
+        self.assertEqual(sunucu.AJAN.cagrilar, [])
+        olay = q.get_nowait()
+        self.assertEqual((olay["type"], olay["durum"]), ("ajan_durum", "hata"))
+
+    def test_ajan_baslat_is_kapanirken_vazgecer(self):
+        g = self.tmp / "a.gguf"
+        g.write_bytes(b"0")
+        sunucu.KAPANIYOR.set()
+        self.assertTrue(sunucu.AJAN_BASLAT_KILIDI.acquire(False))
+        sunucu.ajan_baslat_is(self.tmp, str(g), False)
+        self.assertEqual(sunucu.MOTOR.cagrilar, [])
+        self.assertEqual(sunucu.AJAN.cagrilar, [])
+
+    def test_ajan_baslat_is_motor_bekleme_sirasinda_kapanma(self):
+        g = self.tmp / "a.gguf"
+        g.write_bytes(b"0")
+        m = SahteMotor(durum="yukleniyor")
+        m._aktif = True
+        sunucu.MOTOR = m
+        sunucu.KAPANIYOR.set()
+        self.assertTrue(sunucu.AJAN_BASLAT_KILIDI.acquire(False))
+        sunucu.ajan_baslat_is(self.tmp, str(g), False)
+        self.assertEqual(sunucu.AJAN.cagrilar, [])
+
+    def test_bekci_baslatma_asamasinda_mesgul(self):
+        self.assertTrue(sunucu.AJAN_BASLAT_KILIDI.acquire(False))
+        try:
+            self.assertTrue(sunucu.bekci_mesgul())
+        finally:
+            sunucu.AJAN_BASLAT_KILIDI.release()
+        sunucu.MOTOR = SahteMotor(aktif=True, durum="yukleniyor")
+        self.assertTrue(sunucu.bekci_mesgul())
+
+    def test_temizle_kapaniyor_bayragini_koyar(self):
+        sunucu.CHAT = mock.Mock()
+        sunucu.temizle()
+        self.assertTrue(sunucu.KAPANIYOR.is_set())
 
 
 class SahteIs:
@@ -215,7 +367,8 @@ class Cakismalar(SunucuTemel):
         g = self.tmp / "a.gguf"
         g.write_bytes(b"0")
         sunucu.JOB = SahteIs()
-        kod, d = self.post("/api/motor/baslat", {"yol": str(g)})
+        with mock.patch.object(sunucu, "llama_server_yolu", return_value=Path("x.exe")):
+            kod, d = self.post("/api/motor/baslat", {"yol": str(g)})
         self.assertEqual(kod, 409)
         self.assertEqual(sunucu.MOTOR.cagrilar, [])
 
@@ -225,7 +378,8 @@ class Cakismalar(SunucuTemel):
         sunucu.CHAT = mock.Mock()
         sunucu.CHAT.active.return_value = True
         self.assertEqual(self.post("/api/ajan/baslat")[0], 409)
-        self.assertEqual(self.post("/api/motor/baslat", {"yol": str(g)})[0], 409)
+        with mock.patch.object(sunucu, "llama_server_yolu", return_value=Path("x.exe")):
+            self.assertEqual(self.post("/api/motor/baslat", {"yol": str(g)})[0], 409)
 
     def test_ajan_baslat_zaten_baslatiliyor_409(self):
         with mock.patch.dict("os.environ", {"HS_SAHTE_ACP": "1"}):
@@ -326,6 +480,12 @@ class AjanUcNoktalari(SunucuTemel):
 
 
 class MotorUcNoktalari(SunucuTemel):
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(sunucu, "llama_server_yolu", return_value=Path("x.exe"))
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_baslat_ayari_kullanir(self):
         g = self.tmp / "a.gguf"
         g.write_bytes(b"0")

@@ -527,7 +527,7 @@ class BekciTestleri(unittest.TestCase):
             "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-x\n+++ Sonuc: tamam\n",
             "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n--- yorum: eski\n+++ x: y\n",
             "--- a/a.cs\n+++ b/a.cs\n@@ -1 +1 @@\n-x\n+y\n",
-            "diff --git a/A.cs b/A.cs\n--- a/A.cs\n+++ b/A.cs\n@@ -1,2 +1,2 @@\n--- eski yorum\n+--- yeni\n",
+            "diff --git a/A.cs b/A.cs\n--- a/A.cs\n+++ b/A.cs\n@@ -1 +1 @@\n--- eski yorum\n+--- yeni\n",
             "--- a/src/A.cs\t2026-11-28 10:00:00\n+++ b/src/A.cs\t2026-11-28 10:01:00\n",
             "--- /dev/null\n+++ b/new.cs\n@@ -0,0 +1 @@\n+x\n",
             "*** Begin Patch\n*** Update File: src/A.cs\n@@\n-x\n+y\n*** End Patch",
@@ -569,7 +569,7 @@ class BekciTestleri(unittest.TestCase):
             "+++  b/../../x.cs\n",
             "*** Begin Patch\n*** Add File\n+x\n*** End Patch",
             "diff --git garip\n",
-            "--- a/a.cs\n+++ b/a.cs\n@@\n-x\n--- a/b.cs\n+++ b/../../x.cs\n@@\n+y\n",
+            "--- a/a.cs\n+++ b/a.cs\n@@\n-x\n--- a/b.cs\n+++ b/../../x.cs\n+y\n",
         ]:
             with self.subTest(p=p):
                 self.guvenli("apply_patch", {"path": "a.cs", "patch": p}, False)
@@ -608,6 +608,81 @@ class BekciTestleri(unittest.TestCase):
                       "npm i clc", "echo clc"]:
             with self.subTest(komut=komut):
                 self.hep_temiz("shell", {"command": komut})
+
+    # --- güvenlik turu 5 ---
+    def test_goose_edit_before_after(self):
+        for girdi in [
+            {"path": "Program.cs", "before": "// eski\nint a = b / 2;", "after": "// yeni\nvar p = @\"C:\\Temp\";"},
+            {"path": "Program.cs", "before": "// TODO: sayac\nint x = 0;", "after": "// sayac\nint x = 1;"},
+            {"path": "Program.cs", "before": "var y = a / 2;", "after": "var y = a / 3;"},
+            {"path": "a.cs", "before": "/* old */", "after": "/* new */"},
+            {"path": "a.cs", "before": 'var p = @"C:\\Temp";', "after": 'var p = @"D:\\Temp";'},
+            {"path": "a.cs", "before": "x", "after": ""},
+            {"path": "a.cs", "search": "a / b", "replace": "// c"},
+            {"path": "a.cs", "old_text": "x", "new_text": "/* ..\\..\\y */", "code": "a // b"},
+        ]:
+            with self.subTest(girdi=girdi):
+                self.hep_temiz("edit", girdi)
+        # içerik olmayan alanda çok satırlı metin ve tek '/' belirteci yol sayılmaz
+        self.hep_temiz("write", {"path": "a.txt", "aciklama": "satir 1\nC:\\Windows\\x"})
+        self.hep_temiz("write", {"path": "a.txt", "aciklama": "a / b // c /* d */"})
+
+    def test_mutlak_yol_cwd_icinde_bosluklu(self):
+        T2 = self.tmp / "Goose" / "Sohbet 1"
+        T2.mkdir(parents=True)
+        B = "\\"
+
+        def hep(arac, girdi):
+            r = ajan.degerlendir(arac, girdi, T2, self.K, {arac})
+            self.assertEqual((r.tur, r.uyari, r.hep_gizli), ("kabul", None, False), girdi)
+
+        for p in [str(T2 / "Program.cs"), str(T2 / "src" / "A.cs").replace(B, "/"),
+                  str(T2 / "src" / "A.cs").lower(), str(T2) + B + ".." + B + "Sohbet 1" + B + "a.cs"]:
+            with self.subTest(p=p):
+                hep("write", {"path": p, "content": "x"})
+                hep("write", {"path": "a.txt", "yedek": p})
+                if ".." not in p:
+                    hep("write", {"path": "a.txt", "aciklama": "bkz " + p})
+        hep("edit", {"path": str(T2 / "Program.cs"), "before": "a", "after": "b"})
+        for p in [str(T2) + " - Kopya" + B + "a.cs", str(T2) + "0" + B + "a.cs"]:
+            r = ajan.degerlendir("write", {"path": p}, T2, self.K, {"write"})
+            self.assertEqual(r.tur, "ret", p)
+
+    def test_yama_sayi_tasmasi_ve_aday_basliklar(self):
+        for p in [
+            "--- a/a.cs\n+++ b/a.cs\n@@ -1,50 +1,50 @@\n-x\n+y\n--- a/b.cs\n+++ b/../../x.cs\n@@ -1 +1 @@\n-x\n+y\n",
+            "--- a/a.cs\n+++ b/a.cs\n@@ -1,1 +1,1 @@\n-x\n+y\n@@ -5,99 +5,99 @@\n-q\n--- a/b.cs\n"
+            "+++ b/../../x.cs\n@@ -1 +1 @@\n+z\n",
+            "--- a/a.cs\n+++ b/a.cs\n@@ -1 +1 @@\n-x\n+y\n*** Begin Patch\n--- a/b.cs\n+++ b/../../x.cs\n"
+            "@@ -1 +1 @@\n-x\n+y\n",
+            "*** Begin Patch\n*** Update File: a.cs\n@@\n-x\n--- a/b.cs\n+++ b/../../x.cs\n@@ -1 +1 @@\n+y\n"
+            "*** End Patch",
+            '--- "a/a.cs"\n+++ "b/\\056\\056/\\056\\056/x.cs"\n@@ -1 +1 @@\n-a\n+b\n',
+            "--- a/a.cs\n+++ b/a.cs\n@@\n-x\n--- a/b.cs\n+++ b/../../x.cs\n@@\n+y\n",
+        ]:
+            with self.subTest(p=p):
+                self.guvenli("apply_patch", {"input": p}, True)
+        # içerik olmayan alandaki çok satırlı diff de ayrıştırılır
+        self.guvenli("edit", {"path": "a.cs", "changes": "--- a/a.cs\n+++ b/../../x.cs\n"}, True)
+        self.hep_temiz("edit", {"path": "a.cs", "notlar": "satir 1\n--- Sonuç: tamam\n"})
+        # yarım kalan / kesilen sayılı hunk: uyarılı sor
+        for p in ["--- a/a.cs\n+++ b/a.cs\n@@ -1,2 +1,2 @@\n-x\n+y\n",
+                  "--- a/a.cs\n+++ b/a.cs\n@@ -1,3 +1,3 @@\n-x\n+y\n@@ -9 +9 @@\n-q\n+r\n"]:
+            with self.subTest(p=p):
+                self.guvenli("apply_patch", {"input": p}, False)
+        # hunk gövdesindeki eşli satırlar @@ ile izlenmiyorsa ve yol benzeri değilse sorun yok
+        self.hep_temiz("apply_patch", {"input": "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n--- yorum: eski\n"
+                                                "+++ x: y\n z\n"})
+
+    def test_tur5_ek_kacaklar(self):
+        for girdi in [{"dest": "a.txt:ads"}, {"dest": "ab://..\\..\\y"}]:
+            with self.subTest(girdi=girdi):
+                self.guvenli("write", dict(girdi, path="a.txt"), True)
+        self.guvenli("write", {"path": "CON"}, True)
+        self.guvenli("write", {"path": "sub\\nul.txt"}, True)
+        for komut in ["git -C . branch -D x", "git -C repo push -f", "git -c a=b reset --hard"]:
+            with self.subTest(komut=komut):
+                self.guvenli("shell", {"command": komut}, True)
 
     def test_eksik_girdi_cokmez(self):
         self.assertEqual(ajan.degerlendir("shell", {}, self.T, self.K, set()).tur, "sor")

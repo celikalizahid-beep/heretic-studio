@@ -31,10 +31,10 @@ VARSAYILAN_KURALLAR = {
         r"diskpart", r"reg(\.exe)?\s+delete", r"remove-itemproperty",
         r"cipher\s+/w", r"takeown", r"icacls",
         r"shutil\.rmtree", r"os\.(remove|unlink|rmdir|removedirs)", r"\.unlink\(", r"\.rmdir\(",
-        r"rimraf", r"git\s+(-\w\s+\S+\s+)*clean", r"git\s+reset\b[^;&|]*--hard",
-        r"git\s+push\b[^;&|]*(\s-f\b|--force|--mirror|--prune|\s\+|--delete|\s-d\b|\s:\S)[^;&|]*",
-        r"git\s+branch\b[^;&|\n]*\s(?-i:-[a-zA-Z]*D[a-zA-Z]*)",
-        r"git\s+branch\b(?=[^;&|\n]*\s(?-i:-[a-zA-Z]*d[a-zA-Z]*|--delete)(?![\w-]))"
+        r"rimraf", r"git\s+(-\w\s+\S+\s+)*clean", r"git\s+(?:-\w\s+\S+\s+)*reset\b[^;&|]*--hard",
+        r"git\s+(?:-\w\s+\S+\s+)*push\b[^;&|]*(\s-f\b|--force|--mirror|--prune|\s\+|--delete|\s-d\b|\s:\S)[^;&|]*",
+        r"git\s+(?:-\w\s+\S+\s+)*branch\b[^;&|\n]*\s(?-i:-[a-zA-Z]*D[a-zA-Z]*)",
+        r"git\s+(?:-\w\s+\S+\s+)*branch\b(?=[^;&|\n]*\s(?-i:-[a-zA-Z]*d[a-zA-Z]*|--delete)(?![\w-]))"
         r"(?=[^;&|\n]*\s(?-i:-[a-zA-Z]*f[a-zA-Z]*|--force)(?![\w-]))",
         r"set-executionpolicy", r"shutdown", r"bcdedit", r"vssadmin",
         r"\[(System\.)?IO\.(File|Directory)\]::Delete", r"::Delete\(", r"\.Delete\(", r"(?:%|foreach(?:-object)?)\s+Delete", r"robocopy\b[^;&|]*/(MIR|PURGE)",
@@ -132,6 +132,10 @@ def _kara_liste_eslesmesi(metin: str, kurallar: dict) -> "str | None":
     return None
 
 
+_AYGITLAR = frozenset({"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+                      | {f"{a}{n}" for a in ("COM", "LPT") for n in range(1, 10)})
+
+
 def yol_icinde_mi(yol: str, cwd: Path) -> bool:
     """Yol (ortam değişkenleri/~ açıldıktan sonra) cwd içinde mi? Emin değilse False."""
     try:
@@ -143,6 +147,8 @@ def yol_icinde_mi(yol: str, cwd: Path) -> bool:
             return False
         if drive and rest[:1] not in ("\\", "/"):  # sürücüye göreli: D:x
             return False
+        if any(parca.split(".")[0].strip().upper() in _AYGITLAR for parca in re.split(r"[\\/]", rest)):
+            return False  # CON, NUL, COM1 ... (nul.txt dahil) aygıt adları
         pp = Path(p)
         if not pp.is_absolute():
             pp = Path(cwd) / pp
@@ -279,11 +285,15 @@ def komutta_disari_yol(komut: str, cwd: Path) -> bool:
 _DERINLIK = 32
 _ICERIK_ANAHTARLARI = frozenset({
     "content", "file_text", "text", "old_str", "new_str", "old_string", "new_string",
-    "old", "new", "patch", "diff", "input", "body", "data"})
+    "old", "new", "patch", "diff", "input", "body", "data",
+    # Goose `edit` (FileEditParams {path, before, after}) ve benzer arama/değiştir alanları
+    "before", "after", "replacement", "search", "replace", "code", "source_code", "new_text", "old_text"})
 _YOL_ANAHTAR_RX = re.compile(
     r"path|file(?!_text)|dest|dst|src|source|target|dir|output|location|uri|url|into|^to$|^out$|^loc$|name$",
     re.IGNORECASE)
 _URL_RX = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+://")
+_MUTLAK_BAS_RX = re.compile(r"^(?:[A-Za-z]:[\\/]|[\\/]{2}|~|%|\$|file:)", re.IGNORECASE)
+_YALNIZ_AYRAC_RX = re.compile(r"^[\\/*]+$")
 _YOL_ISARET_RX = re.compile(r"^[A-Za-z]:|%[A-Za-z_][\w()]*%|\$\{?env:|\$\{?home\b", re.IGNORECASE)
 
 
@@ -294,7 +304,7 @@ def _yol_bicimli(s: str) -> bool:
         return False
     if t.lower().startswith("file:"):
         return True
-    if _URL_RX.match(t):
+    if _URL_RX.match(t) and "\\" not in t:
         return False
     return "\\" in t or "/" in t or t.startswith(("~", "..")) or bool(_YOL_ISARET_RX.search(t))
 
@@ -349,17 +359,31 @@ class _YazmaDenetimi:
         if metin not in self.uyarilar:
             self.uyarilar.append(metin)
 
-    def yol(self, s: str, yol_anahtari: bool):
-        if not _yol_bicimli(s):
-            return
-        if not yol_icinde_mi(_uri_coz(s), self.cwd):
-            if yol_anahtari:
+    def yol(self, s: str, yol_anahtari: bool, deger: bool = True):
+        t = s.strip()
+        bosluklu = any(c.isspace() for c in t)
+        if yol_anahtari:
+            # Yol alanı: metnin TAMAMI tek yoldur (bölünmez). Değerde boşluksuz ':' (ADS) da yol sayılır.
+            bicimli = _yol_bicimli(s) or (deger and ":" in t and not bosluklu and not _URL_RX.match(t))
+            if bicimli and not yol_icinde_mi(_uri_coz(s), self.cwd):
                 self.ret.append(s)
-            else:
-                self._uyar("Girdide klasör dışı yol var")
             return
-        if any(_yol_bicimli(t) and not yol_icinde_mi(_uri_coz(t), self.cwd) for t in s.split() if t != s):
-            self._uyar("Girdide klasör dışı yol var")
+        # Yol alanı olmayan değer: çok satırlı metin ve yalnız ayraçtan oluşan belirteç yol değildir.
+        if not _yol_bicimli(s) or "\n" in s or "\r" in s or _YALNIZ_AYRAC_RX.match(t):
+            return
+        if not bosluklu or _MUTLAK_BAS_RX.match(t.strip("\"'")):
+            if yol_icinde_mi(_uri_coz(t), self.cwd):
+                return  # tek başına çözülebilen, klasör içi yol
+            if not bosluklu:
+                self._uyar("Girdide klasör dışı yol var")
+                return
+        # Düzyazı: cwd ifadeleri çıkarılır, kalan belirteçler tek tek denetlenir.
+        for tok in _cwd_ifadelerini_cikar(t, self.cwd).split():
+            if _YALNIZ_AYRAC_RX.match(tok) or not _yol_bicimli(tok):
+                continue
+            if not yol_icinde_mi(_uri_coz(tok), self.cwd):
+                self._uyar("Girdide klasör dışı yol var")
+                return
 
     def gez(self, obj, anahtar="", derinlik=0, ust_yol=False):
         if derinlik > _DERINLIK:
@@ -367,9 +391,13 @@ class _YazmaDenetimi:
             return
         k = anahtar.lower()
         if isinstance(obj, str):
-            if self.yama_araci or k in ("patch", "diff", "input") or "patch" in k or "diff" in k:
+            icerik = k in _ICERIK_ANAHTARLARI
+            # Yama alanı / yama aracı; ayrıca içerik olmayan alanlardaki çok satırlı metin
+            # (ör. edit {"changes": "<diff>"}). Sıradan dosya içeriği hiç ayrıştırılmaz.
+            if (self.yama_araci or k in ("patch", "diff", "input") or "patch" in k or "diff" in k
+                    or (not icerik and ("\n" in obj or "\r" in obj))):
                 _yama_incele(obj, self)
-            if k in _ICERIK_ANAHTARLARI:
+            if icerik:
                 return
             yol_anahtari = ust_yol or bool(_YOL_ANAHTAR_RX.search(anahtar))
             if yol_anahtari and obj.strip():
@@ -382,7 +410,7 @@ class _YazmaDenetimi:
                 if not isinstance(ak, str):
                     self._uyar("Beklenmeyen girdi türü")
                     continue
-                self.yol(ak, True)
+                self.yol(ak, True, deger=False)
                 self.gez(v, ak, derinlik + 1, ust_yol or bool(_YOL_ANAHTAR_RX.search(anahtar)))
         elif isinstance(obj, (list, tuple)):
             for v in obj:
@@ -407,6 +435,29 @@ _GIT_RX = re.compile(r"^diff --git\s+" + _GIT_YOL + r"\s+" + _GIT_YOL + r"\s*$")
 _GIT_BOSLUKLU_RX = re.compile(r"^diff --git\s+a/(.+) b/(.+)$")
 
 
+_C_KACIS = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v"}
+
+
+def _c_tirnak_coz(s: str) -> str:
+    """git'in C tırnaklamasını çözer: \\056 (sekizlik bayt), \\n, \\", \\\\ ..."""
+    out = bytearray()
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if ch == "\\" and i + 1 < len(s):
+            m = re.match(r"[0-7]{1,3}", s[i + 1:])
+            if m:
+                out.append(int(m.group(0), 8) & 0xFF)
+                i += 1 + len(m.group(0))
+                continue
+            out += _C_KACIS.get(s[i + 1], s[i + 1]).encode("utf-8")
+            i += 2
+            continue
+        out += ch.encode("utf-8")
+        i += 1
+    return out.decode("utf-8", "replace")
+
+
 def _yama_yolu(ham: str, onek=True) -> "str | None":
     """Başlık yolunu temizler: tırnak, sekmeden sonraki tarih, a/ b/ öneki. Bozuksa None."""
     s = ham.strip()
@@ -414,7 +465,7 @@ def _yama_yolu(ham: str, onek=True) -> "str | None":
         m = re.match(r'"((?:[^"\\]|\\.)*)"', s)
         if not m:
             return None
-        s = re.sub(r"\\(.)", r"\1", m.group(1))
+        s = _c_tirnak_coz(m.group(1))
     else:
         s = s.split("\t")[0].strip()
     if s in ("/dev/null", "NUL", "nul"):
@@ -445,10 +496,23 @@ def _yama_incele(metin: str, d: "_YazmaDenetimi"):
         if p and _yol_bicimli(p) and not yol_icinde_mi(p, d.cwd):
             d._uyar("Yama başlığı anlaşılamadı")
 
+    def yarim_hunk():
+        if hunk and kalan is not None and (kalan[0] > 0 or kalan[1] > 0):
+            d._uyar("Yama hunk satır sayısı tutmuyor")
+
     satirlar = metin.splitlines()
+    # Durumdan bağımsız aday başlıklar: '--- X' + '+++ Y' + '@@' üçlüsü nerede olursa olsun
+    # (aşırı sayılı bir hunk'ın yuttuğu sonraki dosya başlığı dahil) kesin başlık sayılır.
+    for j in range(len(satirlar) - 2):
+        m = _BIRLESIK_RX.match(satirlar[j])
+        n = _BIRLESIK_RX.match(satirlar[j + 1])
+        if m and n and m.group(1) == "---" and n.group(1) == "+++" and satirlar[j + 2].startswith("@@"):
+            for g in (m.group(2), n.group(2)):
+                p = _yama_yolu(g)
+                if p and not yol_icinde_mi(p, d.cwd):
+                    d.ret.append(p)
     hunk = False
     kalan = None  # sayılı hunk: [eski, yeni]; sayısız: None
-    codex = False
     i = 0
     while i < len(satirlar):
         s = satirlar[i]
@@ -456,7 +520,8 @@ def _yama_incele(metin: str, d: "_YazmaDenetimi"):
         i += 1
         # Bölüm başlatanlar (hunk gövdesi ' ', '+', '-', '\' ile başlar; bunlar olamaz)
         if s.startswith("diff --git"):
-            hunk, codex = False, False
+            yarim_hunk()
+            hunk = False
             m = _GIT_RX.match(s)
             if m:
                 for tirnakli, ham in ((m.group(1), m.group(2)), (m.group(3), m.group(4))):
@@ -470,6 +535,7 @@ def _yama_incele(metin: str, d: "_YazmaDenetimi"):
                     d._uyar("Yama başlığı anlaşılamadı")
             continue
         if s.startswith("Index:"):
+            yarim_hunk()
             hunk = False
             kesin(s[len("Index:"):], onek=False)
             continue
@@ -485,34 +551,30 @@ def _yama_incele(metin: str, d: "_YazmaDenetimi"):
                     if kalan[0] <= 0 and kalan[1] <= 0:
                         hunk = False
                     continue
+                yarim_hunk()  # sayı bitmeden @@ / başlık / başka satır geldi
                 hunk = False
             else:
                 if c in (" ", "-", "+", "\\") or s == "":
-                    if not codex:
-                        m = _BIRLESIK_RX.match(s)
-                        n = _BIRLESIK_RX.match(sonraki) if sonraki is not None else None
-                        if m and n and m.group(1) == "---" and n.group(1) == "+++":
-                            belirsiz(m.group(2))
-                            belirsiz(n.group(2))
+                    m = _BIRLESIK_RX.match(s)
+                    n = _BIRLESIK_RX.match(sonraki) if sonraki is not None else None
+                    if m and n and m.group(1) == "---" and n.group(1) == "+++":
+                        belirsiz(m.group(2))
+                        belirsiz(n.group(2))
                     continue
                 if not s.startswith("@@"):
                     hunk = False
         # Başlık bölgesi
         t = s.lstrip()
         if t.startswith("***"):
+            # Codex biçimi satırları her yerde başlıktır; '*** Begin Patch' hiçbir denetimi kapatmaz.
             m = _CODEX_RX.match(t)
             if m:
-                codex = True
                 kesin(m.group(1), onek=False)
                 continue
             if _CODEX_BENZER_RX.match(t):
                 d._uyar("Yama başlığı anlaşılamadı")
                 continue
-            m = _CODEX_SINIR_RX.match(t)
-            if m:
-                codex = m.group(1).lower() == "begin"
-                continue
-            if t.startswith("****") or _BAGLAM_ARALIK_RX.match(t) or codex:
+            if _CODEX_SINIR_RX.match(t) or t.startswith("****") or _BAGLAM_ARALIK_RX.match(t):
                 continue
             # bağlam diff'i: '*** eski' + '--- yeni'
             if s.startswith(("*** ", "***\t")) and sonraki is not None and _BIRLESIK_RX.match(sonraki) \
@@ -530,8 +592,6 @@ def _yama_incele(metin: str, d: "_YazmaDenetimi"):
             if kalan is not None and kalan[0] <= 0 and kalan[1] <= 0:
                 hunk = False
             continue
-        if codex:
-            continue
         m = _BIRLESIK_RX.match(s)
         if m:
             n = _BIRLESIK_RX.match(sonraki) if sonraki is not None else None
@@ -545,6 +605,7 @@ def _yama_incele(metin: str, d: "_YazmaDenetimi"):
         m = _UZANTI_RX.match(s)
         if m:
             kesin(m.group(1), onek=False)
+    yarim_hunk()  # metin, sayılı hunk bitmeden sona erdi
 
 
 def _yazma_araci_mi(arac: str) -> bool:

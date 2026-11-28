@@ -815,7 +815,10 @@ def goose_kok_hazirla(kok: Path, model: str) -> None:
 
 
 def goose_ortam(kok: Path, motor_url: str, model: str, baglam: int) -> dict:
-    env = dict(os.environ)
+    # Kullanıcının GOOSE_*/OPENAI_* değişkenleri ve vekil sunucular ajana sızmasın.
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith(("GOOSE_", "OPENAI_"))
+           and k.upper() not in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")}
     env.update({
         "GOOSE_PATH_ROOT": str(kok),
         "GOOSE_MODE": "approve",
@@ -826,6 +829,8 @@ def goose_ortam(kok: Path, motor_url: str, model: str, baglam: int) -> dict:
         "GOOSE_MODEL": model,
         "OPENAI_HOST": motor_url,
         "OPENAI_API_KEY": "yerel",
+        "NO_PROXY": "127.0.0.1,localhost",
+        "no_proxy": "127.0.0.1,localhost",
     })
     return env
 
@@ -837,7 +842,14 @@ class AcpHata(Exception):
 
 
 class AcpIstemci:
-    """goose acp ile JSON-RPC 2.0 (satır satır, stdio). Tek okuyucu iş parçacığı."""
+    """goose acp ile JSON-RPC 2.0 (satır satır, stdio).
+
+    Okuyucu iş parçacığı yanıtları ve bildirimleri işler (bildirim callback'i hızlı olmalı).
+    Ajandan gelen istekler (session/request_permission ...) her biri kendi iş parçacığında
+    `istek` callback'ine verilir; callback bloklayabilir ve içinden istek_gonder / yanitla
+    çağrılabilir. Callback hata fırlatırsa ajana JSON-RPC hata yanıtı gider (asla izin değil).
+    Süreç ölümü stdout EOF'una değil, ayrı bir proc.wait() izleyicisine bağlıdır.
+    """
 
     def __init__(self, komut, cwd, env, bildirim, istek):
         self._bildirim_cb, self._istek_cb = bildirim, istek
@@ -846,12 +858,16 @@ class AcpIstemci:
         self._bekleyen = {}
         self._sayac = 0
         self._kapandi = False
+        self._kapandi_gonderildi = False
         self.stderr_son = deque(maxlen=30)
         self._proc = subprocess.Popen(
             komut, cwd=str(cwd), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, creationflags=NO_WINDOW)
-        threading.Thread(target=self._oku, daemon=True).start()
-        threading.Thread(target=self._stderr_oku, daemon=True).start()
+        self._okuyucu = threading.Thread(target=self._oku, daemon=True)
+        self._err_okuyucu = threading.Thread(target=self._stderr_oku, daemon=True)
+        self._izleyici = threading.Thread(target=self._izle, daemon=True)
+        for t in (self._okuyucu, self._err_okuyucu, self._izleyici):
+            t.start()
 
     def canli(self) -> bool:
         return self._proc.poll() is None and not self._kapandi
@@ -862,6 +878,15 @@ class AcpIstemci:
                 self.stderr_son.append(ham.decode("utf-8", "replace").rstrip())
         except Exception:
             pass
+
+    def _izle(self):
+        try:
+            self._proc.wait()
+        except Exception:
+            pass
+        # sürecin son çıktısı okuyucuya ulaşsın diye kısa bekle (torun boruyu tutuyorsa EOF gelmez)
+        self._okuyucu.join(0.3)
+        self._kapandi_bildir()
 
     def _oku(self):
         try:
@@ -883,7 +908,7 @@ class AcpIstemci:
     def _isle(self, m):
         if "method" in m:
             if "id" in m:
-                self._istek_cb(m)
+                threading.Thread(target=self._istek_calistir, args=(m,), daemon=True).start()
             else:
                 self._bildirim_cb(m)
             return
@@ -894,22 +919,36 @@ class AcpIstemci:
         bek["yanit"] = m
         bek["olay"].set()
 
+    def _istek_calistir(self, m):
+        try:
+            self._istek_cb(m)
+        except Exception as e:
+            try:
+                self._yaz({"jsonrpc": "2.0", "id": m.get("id"),
+                           "error": {"code": -32603, "message": f"istemci hatası: {e}"}})
+            except AcpHata:
+                pass
+
     def _kapandi_bildir(self):
+        with self._kilit:
+            if self._kapandi_gonderildi:
+                return
+            self._kapandi_gonderildi = True
+            self._kapandi = True
         try:
             self._proc.wait(timeout=5)
         except Exception:
             pass
+        try:
+            self._bildirim_cb({"method": "_kapandi", "kod": self._proc.poll()})
+        except Exception:
+            pass
         with self._kilit:
-            self._kapandi = True
             bekleyenler = list(self._bekleyen.values())
             self._bekleyen.clear()
         for b in bekleyenler:
             b["yanit"] = None
             b["olay"].set()
-        try:
-            self._bildirim_cb({"method": "_kapandi", "kod": self._proc.poll()})
-        except Exception:
-            pass
 
     def _yaz(self, obj):
         veri = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
@@ -923,7 +962,7 @@ class AcpIstemci:
     def istek_gonder(self, method, params, zaman_asimi=None) -> dict:
         bek = {"olay": threading.Event(), "yanit": None}
         with self._kilit:
-            if self._kapandi:
+            if self._kapandi or self._proc.poll() is not None:
                 raise AcpHata("goose kapandı")
             self._sayac += 1
             i = self._sayac
@@ -959,12 +998,12 @@ class AcpIstemci:
             pass
 
     def kapat(self):
-        try:
-            self._proc.stdin.close()
-        except Exception:
-            pass
+        # önce süreci öldür (stdin kapatmak dolu boruda bloklayabilir), sonra boruları kapat
         surec_agacini_kapat(self._proc)
-        try:
-            self._proc.stdout.close()
-        except Exception:
-            pass
+        for boru in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
+            try:
+                boru.close()
+            except Exception:
+                pass
+        for t in (self._okuyucu, self._err_okuyucu, self._izleyici):
+            t.join(2)

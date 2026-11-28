@@ -73,6 +73,18 @@ def main():
             sys.exit(3)
         elif yontem == "bekle":
             pass
+        elif yontem == "torunlu_cik":
+            # stdout'u miras alan bir torun bırakıp çıkar (boru açık kalır)
+            import subprocess
+            c = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], stdout=sys.stdout)
+            sys.stderr.write("TORUN %d\n" % c.pid)
+            sys.stderr.flush()
+            sys.exit(4)
+        elif yontem == "izin_iste":
+            yaz({"jsonrpc": "2.0", "id": "izin-uuid-2", "method": "session/request_permission",
+                 "params": {"sessionId": "s1", "toolCall": {}, "options": []}})
+            m2 = oku()
+            yaz({"jsonrpc": "2.0", "id": i, "result": {"cevap": m2}})
         elif i is not None:
             yaz({"jsonrpc": "2.0", "id": i, "error": {"code": -32601, "message": "yok: " + str(yontem)}})
 

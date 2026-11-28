@@ -1,5 +1,9 @@
+import os
+import re
 import shutil
+import subprocess
 import sys
+import time
 import tempfile
 import threading
 import unittest
@@ -101,6 +105,102 @@ class AcpTestleri(unittest.TestCase):
         self.assertEqual(yeni.split("extensions:")[1].split("providers:")[0].count("enabled: true"), 2)
         self.assertRegex(yeni, r"summon:\s*\n\s+enabled: false")
         self.assertEqual(yeni.count("extensions:"), 1)
+
+    def test_ortam_sizinti_yok(self):
+        eski = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(eski)))
+        os.environ.update({"GOOSE_MODE": "auto", "GOOSE_ALLOWLIST": "x", "OPENAI_BASE_PATH": "y",
+                           "openai_organization": "o", "HTTPS_PROXY": "http://p:1", "GOOSE_PROVIDER": "kotu"})
+        e = ajan.goose_ortam(self.tmp, "http://127.0.0.1:8766", "mm", 4096)
+        for k in ("GOOSE_ALLOWLIST", "OPENAI_BASE_PATH", "openai_organization", "HTTPS_PROXY"):
+            self.assertNotIn(k, e)
+        self.assertEqual(e["GOOSE_MODE"], "approve")
+        self.assertEqual(e["GOOSE_PROVIDER"], "openai")
+        self.assertEqual(e["GOOSE_MODEL"], "mm")
+        self.assertEqual(e["OPENAI_API_KEY"], "yerel")
+        self.assertEqual(e["OPENAI_HOST"], "http://127.0.0.1:8766")
+        self.assertEqual(e["NO_PROXY"], "127.0.0.1,localhost")
+        self.assertEqual(e["no_proxy"], "127.0.0.1,localhost")
+
+    def test_istek_callback_hatasi(self):
+        def kotu(m):
+            raise RuntimeError("patladi")
+        ist = self.baslat(kotu)
+        ist.istek_gonder("initialize", {}, 10)
+        # sahte ajan hata yanıtını sonuçta "cevap" olarak döndürür
+        r = ist.istek_gonder("izin_iste", {}, 10)
+        self.assertEqual(r["cevap"]["id"], "izin-uuid-2")
+        self.assertIn("error", r["cevap"])
+        self.assertNotIn("result", r["cevap"])
+        self.assertTrue(ist.canli())
+        self.assertEqual(ist.istek_gonder("session/new", {}, 10)["sessionId"], "s1")
+
+    def test_bloklayan_callback_okuyucuyu_tikamaz(self):
+        serbest = threading.Event()
+        iplikler = []
+
+        def bekle(m):
+            iplikler.append(threading.current_thread())
+            serbest.wait(10)
+            ist.yanitla(m["id"], {"outcome": {"outcome": "cancelled"}})
+        ist = self.baslat(bekle)
+        self.addCleanup(serbest.set)
+        sonuc = []
+        t = threading.Thread(target=lambda: sonuc.append(ist.istek_gonder("izin_iste", {}, 10)))
+        t.start()
+        time.sleep(0.5)
+        self.assertEqual(len(iplikler), 1)
+        self.assertIsNot(iplikler[0], ist._okuyucu)  # callback okuyucuda değil, takılı
+        self.assertTrue(ist._okuyucu.is_alive())
+        serbest.set()
+        t.join(10)
+        self.assertEqual(sonuc[0]["cevap"]["result"]["outcome"]["outcome"], "cancelled")
+
+    def test_torun_boruyu_tutarken_olum(self):
+        ist = self.baslat()
+        ist.istek_gonder("initialize", {}, 10)
+        sonuc = []
+
+        def bekle():
+            t0 = time.time()
+            try:
+                ist.istek_gonder("torunlu_cik", {}, 20)
+            except ajan.AcpHata as e:
+                sonuc.append((str(e), time.time() - t0))
+        t = threading.Thread(target=bekle)
+        t.start()
+        t.join(15)
+        try:
+            self.assertEqual(len(sonuc), 1)
+            self.assertEqual(sonuc[0][0], "goose kapandı")
+            self.assertLess(sonuc[0][1], 5)
+            kapandi = [b for b in self.bildirimler if b["method"] == "_kapandi"]
+            self.assertEqual(len(kapandi), 1)
+            self.assertEqual(kapandi[0]["kod"], 4)
+            self.assertFalse(ist.canli())
+        finally:
+            for satir in ist.stderr_son:
+                m = re.match(r"TORUN (\d+)", satir)
+                if m:
+                    subprocess.run(["taskkill", "/PID", m.group(1), "/F"], capture_output=True)
+
+    def test_kapat_oldurur(self):
+        ist = self.baslat()
+        ist.istek_gonder("initialize", {}, 10)
+        t0 = time.time()
+        ist.kapat()
+        self.assertLess(time.time() - t0, 6)
+        self.assertFalse(ist._proc.poll() is None)
+        self.assertFalse(ist.canli())
+        ist.kapat()  # ikinci çağrı zararsız
+
+    def test_kok_iki_kez_ayni(self):
+        kok = self.tmp / "kok2"
+        ajan.goose_kok_hazirla(kok, "m")
+        a = [(kok / "config" / n).read_bytes() for n in ("config.yaml", "permission.yaml")]
+        ajan.goose_kok_hazirla(kok, "m")
+        b = [(kok / "config" / n).read_bytes() for n in ("config.yaml", "permission.yaml")]
+        self.assertEqual(a, b)
 
     def test_ortam_ve_bul(self):
         e = ajan.goose_ortam(self.tmp, "http://127.0.0.1:8766", "m", 32768)

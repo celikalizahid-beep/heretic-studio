@@ -1007,3 +1007,455 @@ class AcpIstemci:
                 pass
         for t in (self._okuyucu, self._err_okuyucu, self._izleyici):
             t.join(2)
+
+
+# =============================================================================
+# AJAN YÖNETİCİSİ — tasarım §7.3: tek goose acp süreci, sohbetler, kayıtlar, tur, izinler
+# =============================================================================
+import sys
+import time
+
+from motor import APP_DIR
+
+
+def _ilk_kelime(baslik: str) -> str:
+    m = re.match(r"\s*([\w.-]+)", baslik or "")
+    return m.group(1) if m else ""
+
+
+class AjanYoneticisi:
+    KURALLAR_YOLU = APP_DIR / "ajan-kurallar.json"
+
+    def __init__(self, yayinla):
+        self._yayinla_cb = yayinla
+        self._kilit = threading.RLock()
+        self._yeni_kilidi = threading.Lock()
+        self._kayit_kilidi = threading.Lock()
+        self._istemci = None
+        self._kapali = False
+        self._durum = "durdu"
+        self._hata = ""
+        self._klasor = None
+        self._goose = None
+        self._kurallar = None
+        self._sohbetler = []
+        self._yuklu = set()          # bu süreçte new/load edilmiş session_id'ler
+        self._yukleniyor = None      # session/load sırasında replay'i bastırılan session_id
+        self._aktif_no = None
+        self._tur = None             # çalışan turun sohbet no'su
+        self._bekleyen = {}          # istek_id -> {"acp_id", "secenekler", "no", "tid", "arac", "olay"}
+        self._hep = {}               # no -> {araç adları}
+        self._araclar = {}           # (no, toolCallId) -> {"arac","girdi","baslik","cikti"}
+        self._mesaj = {}             # no -> tur boyunca biriken mesaj parçaları
+        self._kullanim = {"used": 0, "size": 0}
+        self.son_tur_sonucu = {}
+
+    # ---- yardımcılar ----
+    def _yayinla(self, olay: dict) -> None:
+        try:
+            self._yayinla_cb(olay)
+        except Exception:
+            pass
+
+    def _durum_yayinla(self, durum: str, hata: str = "") -> None:
+        with self._kilit:
+            self._durum, self._hata = durum, hata
+        self._yayinla({"type": "ajan_durum", "durum": durum, "hata": hata})
+
+    def _kayit_yolu(self, no: int) -> Path:
+        return self._goose / ".kayitlar" / f"Sohbet {no}.jsonl"
+
+    def _kayit_yaz(self, no: int, kayit: dict) -> None:
+        if self._goose is None:
+            return
+        try:
+            with self._kayit_kilidi:
+                yol = self._kayit_yolu(no)
+                yol.parent.mkdir(parents=True, exist_ok=True)
+                with open(yol, "a", encoding="utf-8", newline="\n") as f:
+                    f.write(json.dumps(kayit, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
+    def _mesaj_bosalt(self, no: int) -> None:
+        with self._kilit:
+            parcalar = self._mesaj.pop(no, None)
+        if parcalar:
+            self._kayit_yaz(no, {"tip": "ajan_mesaj", "metin": "".join(parcalar)})
+
+    def _olay(self, olay: dict, kaydet: bool = True) -> None:
+        """Olayı ekrana yayınlar; kaydet ise (type -> tip) sohbet kaydına da yazar."""
+        self._yayinla(olay)
+        no = olay.get("no")
+        if kaydet and no is not None:
+            self._mesaj_bosalt(no)
+            k = {("tip" if a == "type" else a): v for a, v in olay.items() if a != "no"}
+            self._kayit_yaz(no, k)
+
+    def _sohbet(self, no: int) -> "dict | None":
+        with self._kilit:
+            for s in self._sohbetler:
+                if s["no"] == no:
+                    return s
+        return None
+
+    def _no_session(self, sid) -> "int | None":
+        with self._kilit:
+            for s in self._sohbetler:
+                if s["session_id"] == sid:
+                    return s["no"]
+        return None
+
+    def _sohbetler_kaydet(self) -> None:
+        with self._kilit:
+            veri = json.dumps(self._sohbetler, ensure_ascii=False, indent=2)
+        yol = self._goose / "sohbetler.json"
+        gecici = yol.with_name("sohbetler.json.tmp")
+        gecici.write_text(veri, encoding="utf-8", newline="\n")
+        os.replace(gecici, yol)
+
+    def _istemci_al(self):
+        with self._kilit:
+            ist = self._istemci
+            if ist is None or self._durum != "bagli" or not ist.canli():
+                raise RuntimeError("Goose bağlı değil")
+            return ist
+
+    # ---- yaşam döngüsü ----
+    def baslat(self, klasor: Path, motor_url: str, model: str, baglam: int,
+               komut: "list | None" = None, ayarlar: "dict | None" = None) -> None:
+        self.kapat()
+        klasor = Path(klasor)
+        with self._kilit:
+            self._kapali = False
+            self._goose = klasor / "Goose"
+            self._klasor = klasor
+            self._bekleyen.clear()
+            self._yuklu.clear()
+            self._araclar.clear()
+            self._hep.clear()
+            self._mesaj.clear()
+            self._tur = None
+            self._aktif_no = None
+        self._durum_yayinla("baglaniyor")
+        try:
+            self._goose.mkdir(parents=True, exist_ok=True)
+            try:
+                self._sohbetler = json.loads((self._goose / "sohbetler.json").read_text(encoding="utf-8"))
+                if not isinstance(self._sohbetler, list):
+                    self._sohbetler = []
+            except (OSError, ValueError):
+                self._sohbetler = []
+            self._kurallar = kurallari_oku(self.KURALLAR_YOLU)
+            if komut is None:
+                exe = goose_bul(ayarlar or {})
+                if exe is None:
+                    raise RuntimeError("goose.exe bulunamadı")
+                komut = [str(exe), "acp"]
+            kok = self._goose / ".goose"
+            goose_kok_hazirla(kok, model)
+            env = goose_ortam(kok, motor_url, model, baglam)
+            ist = AcpIstemci(komut, self._goose, env, self._bildirim, self._istek)
+            with self._kilit:
+                self._istemci = ist
+            ist.istek_gonder("initialize", {"protocolVersion": 1, "clientCapabilities": {}}, 60)
+        except Exception as e:
+            self._istemci_birak()
+            self._durum_yayinla("hata", str(e) or "Goose başlatılamadı")
+            return
+        with self._kilit:
+            if self._kapali or self._durum == "hata":
+                return
+        self._durum_yayinla("bagli")
+
+    def _istemci_birak(self) -> None:
+        with self._kilit:
+            ist, self._istemci = self._istemci, None
+        if ist is not None:
+            threading.Thread(target=ist.kapat, daemon=True).start()
+
+    def kapat(self) -> None:
+        with self._kilit:
+            self._kapali = True
+            ist, self._istemci = self._istemci, None
+            self._bekleyen.clear()
+            self._durum = "durdu"
+        if ist is not None:
+            ist.kapat()
+
+    def sohbetler(self) -> list:
+        with self._kilit:
+            return [dict(s) for s in self._sohbetler]
+
+    def bilgi(self) -> dict:
+        with self._kilit:
+            return {"durum": self._durum, "aktif_no": self._aktif_no, "tur": self._tur,
+                    "bekleyen": [self._izin_olayi(i, b) for i, b in self._bekleyen.items()],
+                    "kullanim": dict(self._kullanim), "hata": self._hata}
+
+    def tur_suruyor(self) -> bool:
+        with self._kilit:
+            return self._tur is not None
+
+    def izin_bekliyor(self) -> bool:
+        with self._kilit:
+            return bool(self._bekleyen)
+
+    # ---- sohbetler ----
+    def yeni(self) -> dict:
+        ist = self._istemci_al()
+        with self._yeni_kilidi:
+            with self._kilit:
+                no = max([s["no"] for s in self._sohbetler] + [0]) + 1
+            ad = f"Sohbet {no}"
+            klasor = self._goose / ad
+            klasor.mkdir(parents=True, exist_ok=True)
+            sonuc = ist.istek_gonder("session/new", {"cwd": str(klasor), "mcpServers": []}, 60)
+            simdi = time.strftime("%Y-%m-%dT%H:%M:%S")
+            kayit = {"no": no, "ad": ad, "klasor": str(klasor), "session_id": sonuc["sessionId"],
+                     "olusturma": simdi, "son": simdi}
+            with self._kilit:
+                self._sohbetler.append(kayit)
+                self._yuklu.add(kayit["session_id"])
+                self._aktif_no = no
+            self._sohbetler_kaydet()
+            return dict(kayit)
+
+    def ac(self, no: int) -> dict:
+        ist = self._istemci_al()
+        s = self._sohbet(no)
+        if s is None:
+            raise KeyError(no)
+        if s["session_id"] not in self._yuklu:
+            with self._kilit:
+                self._yukleniyor = s["session_id"]
+            try:
+                ist.istek_gonder("session/load", {"sessionId": s["session_id"], "cwd": s["klasor"],
+                                                  "mcpServers": []}, 120)
+            finally:
+                with self._kilit:
+                    self._yukleniyor = None
+            with self._kilit:
+                self._yuklu.add(s["session_id"])
+        with self._kilit:
+            self._aktif_no = no
+        return dict(s)
+
+    def gecmis(self, no: int) -> list:
+        yol = self._kayit_yolu(no)
+        out = []
+        try:
+            for satir in yol.read_text(encoding="utf-8").splitlines():
+                try:
+                    out.append(json.loads(satir))
+                except ValueError:
+                    pass
+        except OSError:
+            pass
+        return out
+
+    # ---- tur ----
+    def gonder(self, no: int, metin: str) -> None:
+        ist = self._istemci_al()
+        s = self._sohbet(no)
+        if s is None:
+            raise KeyError(no)
+        with self._kilit:
+            if self._tur is not None:
+                raise RuntimeError("tur sürüyor")
+            self._tur = no
+            self._aktif_no = no
+        self._kayit_yaz(no, {"tip": "kullanici", "metin": metin})
+        threading.Thread(target=self._tur_calistir, args=(ist, s, metin), daemon=True).start()
+
+    def _tur_calistir(self, ist, s: dict, metin: str) -> None:
+        no = s["no"]
+        neden, sonuc = "hata", {}
+        try:
+            sonuc = ist.istek_gonder("session/prompt", {
+                "sessionId": s["session_id"], "prompt": [{"type": "text", "text": metin}]}, None)
+            neden = sonuc.get("stopReason") or "end_turn"
+        except AcpHata:
+            pass
+        except Exception:
+            pass
+        with self._kilit:
+            self.son_tur_sonucu = sonuc
+            self._tur = None
+            s["son"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+            for i in [i for i, b in self._bekleyen.items() if b["no"] == no]:
+                del self._bekleyen[i]
+        try:
+            self._sohbetler_kaydet()
+        except OSError:
+            pass
+        self._olay({"type": "ajan_tur_bitti", "no": no, "stopReason": neden})
+
+    def durdur(self) -> None:
+        with self._kilit:
+            no = self._tur
+            ist = self._istemci
+            bekleyenler = list(self._bekleyen.items())
+            self._bekleyen.clear()
+        s = self._sohbet(no) if no is not None else None
+        if ist is not None and s is not None:
+            ist.bildir("session/cancel", {"sessionId": s["session_id"]})
+        for istek_id, b in bekleyenler:
+            if ist is not None:
+                ist.yanitla(b["acp_id"], {"outcome": {"outcome": "cancelled"}})
+            self._olay({"type": "ajan_karar", "no": b["no"], "id": b["tid"], "karar": "iptal"})
+
+    # ---- izinler ----
+    @staticmethod
+    def _izin_olayi(istek_id: str, b: dict) -> dict:
+        return {"type": "ajan_izin", "no": b["no"], "istek_id": istek_id, "arac": b["arac"],
+                "baslik": b["baslik"], "girdi": b["girdi"], "uyari": b["uyari"],
+                "hep_gizli": b["hep_gizli"]}
+
+    @staticmethod
+    def _secenek(secenekler, tur: str) -> str:
+        for o in secenekler or []:
+            if isinstance(o, dict) and o.get("kind") == tur and o.get("optionId"):
+                return o["optionId"]
+        return tur
+
+    def _yanit_sec(self, ist, acp_id, secenekler, tur: str) -> None:
+        ist.yanitla(acp_id, {"outcome": {"outcome": "selected", "optionId": self._secenek(secenekler, tur)}})
+
+    def _istek(self, m: dict) -> None:
+        if m.get("method") != "session/request_permission":
+            raise AcpHata(f"desteklenmeyen istek: {m.get('method')}")
+        p = m.get("params") or {}
+        acp_id = m.get("id")
+        secenekler = p.get("options") or []
+        with self._kilit:
+            ist = self._istemci
+            kapali = self._kapali or self._durum == "hata"
+        if ist is None or kapali:
+            return
+        no = self._no_session(p.get("sessionId"))
+        tc = p.get("toolCall") or {}
+        tid = tc.get("toolCallId")
+        with self._kilit:
+            bilgi = self._araclar.get((no, tid)) or {}
+        baslik = tc.get("title") or bilgi.get("baslik") or ""
+        girdi = tc.get("rawInput") if tc.get("rawInput") is not None else bilgi.get("girdi")
+        arac = bilgi.get("arac") or ((((tc.get("_meta") or {}).get("goose") or {}).get("toolCall") or {})
+                                     .get("toolName")) or _ilk_kelime(baslik)
+        s = self._sohbet(no) if no is not None else None
+        if s is None:
+            self._yanit_sec(ist, acp_id, secenekler, "reject_once")
+            return
+        with self._kilit:
+            hep = set(self._hep.get(no, ()))
+        karar = degerlendir(arac, girdi if girdi is not None else {}, Path(s["klasor"]),
+                            self._kurallar or {}, hep)
+        if karar.tur == "ret":
+            self._yanit_sec(ist, acp_id, secenekler, "reject_once")
+            self._olay({"type": "ajan_karar", "no": no, "id": tid, "karar": "otomatik_ret",
+                        "neden": karar.neden})
+        elif karar.tur == "kabul":
+            self._yanit_sec(ist, acp_id, secenekler, "allow_once")
+            self._olay({"type": "ajan_karar", "no": no, "id": tid, "karar": "otomatik_kabul",
+                        "neden": karar.neden})
+        else:
+            istek_id = str(acp_id)
+            b = {"acp_id": acp_id, "secenekler": secenekler, "no": no, "tid": tid, "arac": arac,
+                 "baslik": baslik, "girdi": girdi, "uyari": karar.uyari, "hep_gizli": karar.hep_gizli}
+            with self._kilit:
+                if self._kapali or self._durum == "hata":
+                    return
+                self._bekleyen[istek_id] = b
+            self._olay(self._izin_olayi(istek_id, b))
+
+    def izin_cevapla(self, istek_id: str, karar: str) -> bool:
+        if karar not in ("kabul", "hep", "ret"):
+            return False
+        with self._kilit:
+            b = self._bekleyen.pop(istek_id, None)
+            ist = self._istemci
+            if b is not None and karar == "hep" and not b["hep_gizli"]:
+                self._hep.setdefault(b["no"], set()).add(str(b["arac"]).lower())
+        if b is None or ist is None:
+            return False
+        self._yanit_sec(ist, b["acp_id"], b["secenekler"], "reject_once" if karar == "ret" else "allow_once")
+        self._olay({"type": "ajan_karar", "no": b["no"], "id": b["tid"],
+                    "karar": "ret" if karar == "ret" else "kabul"})
+        return True
+
+    # ---- bildirimler ----
+    def _bildirim(self, m: dict) -> None:
+        yontem = m.get("method")
+        if yontem == "_kapandi":
+            self._kapandi(m.get("kod"))
+        elif yontem == "session/update":
+            self._guncelle(m.get("params") or {})
+
+    def _kapandi(self, kod) -> None:
+        with self._kilit:
+            if self._kapali or self._durum == "hata":
+                return
+            self._bekleyen.clear()
+        self._durum_yayinla("hata", f"Goose kapandı (kod {kod})")
+
+    def _guncelle(self, p: dict) -> None:
+        sid = p.get("sessionId")
+        with self._kilit:
+            if sid is not None and sid == self._yukleniyor:
+                return  # session/load geçmiş tekrarı: ekrana gönderilmez
+        no = self._no_session(sid)
+        u = p.get("update") or {}
+        tur = u.get("sessionUpdate")
+        if no is None or not tur:
+            return
+        if tur == "agent_message_chunk":
+            metin = (u.get("content") or {}).get("text") or ""
+            if metin:
+                with self._kilit:
+                    self._mesaj.setdefault(no, []).append(metin)
+                self._yayinla({"type": "ajan_mesaj", "no": no, "metin": metin})
+        elif tur == "tool_call":
+            tid = u.get("toolCallId")
+            baslik = u.get("title") or ""
+            arac = ((((u.get("_meta") or {}).get("goose") or {}).get("toolCall") or {}).get("toolName")
+                    or _ilk_kelime(baslik))
+            girdi = u.get("rawInput")
+            with self._kilit:
+                self._araclar[(no, tid)] = {"arac": arac, "girdi": girdi, "baslik": baslik, "cikti": ""}
+            self._olay({"type": "ajan_arac", "no": no, "id": tid, "baslik": baslik, "arac": arac,
+                        "girdi": girdi, "durum": "pending"})
+        elif tur == "tool_call_update":
+            tid = u.get("toolCallId")
+            with self._kilit:
+                bilgi = self._araclar.setdefault((no, tid), {"arac": "", "girdi": None, "baslik": "", "cikti": ""})
+                chunks = ((((u.get("_meta") or {}).get("toolNotification") or {}).get("params") or {})
+                          .get("chunks") or [])
+                for c in chunks:
+                    if isinstance(c, dict):
+                        bilgi["cikti"] += str(c.get("output") or "")
+                metinler = []
+                for c in u.get("content") or []:
+                    ic = c.get("content") if isinstance(c, dict) else None
+                    if isinstance(ic, dict) and ic.get("type") == "text":
+                        metinler.append(str(ic.get("text") or ""))
+                if metinler:
+                    bilgi["cikti"] = "".join(metinler)
+                cikti = bilgi["cikti"]
+            durum = u.get("status") or "in_progress"
+            self._olay({"type": "ajan_arac", "no": no, "id": tid, "durum": durum, "cikti": cikti},
+                       kaydet=durum in ("completed", "failed"))
+        elif tur == "usage_update":
+            with self._kilit:
+                self._kullanim = {"used": u.get("used", 0), "size": u.get("size", 0)}
+            self._olay({"type": "ajan_kullanim", "no": no, "used": u.get("used", 0), "size": u.get("size", 0)},
+                       kaydet=False)
+        elif tur == "session_info_update":
+            baslik = u.get("title")
+            s = self._sohbet(no)
+            if baslik and s is not None:
+                with self._kilit:
+                    s["baslik"] = baslik
+                try:
+                    self._sohbetler_kaydet()
+                except OSError:
+                    pass

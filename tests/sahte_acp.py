@@ -4,6 +4,8 @@ SAHTE_SENARYO (JSON, isteğe bağlı) ile davranış eklenebilir:
   {"prompt": [adım, ...]}  adım: {"bildirim": {...params}} | {"izin": {...params}}
                            | {"bekle": saniye} | {"cik": kod}
 Varsayılan prompt senaryosu: bir session/update + bir session/request_permission.
+"yukle": session/load sırasında yanıttan önce gönderilen session/update params listesi.
+Prompt yanıtında "secilen" = seçilen optionId (iptalde "cancelled"); sonuncu izin cevabı.
 Özel yöntemler: "exit" (süreci hemen sonlandırır), "bekle" (yanıt vermez).
 """
 import json
@@ -20,6 +22,9 @@ VARSAYILAN = {"prompt": [
                           {"optionId": "reject_once", "kind": "reject_once", "name": "Reject"}]}},
 ]}
 SENARYO = json.loads(os.environ.get("SAHTE_SENARYO") or "null") or VARSAYILAN
+
+
+OTURUM = [0]
 
 
 def yaz(o):
@@ -45,7 +50,9 @@ def prompt_calistir(istek_id):
                 if m is None:
                     return
                 if m.get("id") == "izin-uuid-1" and "method" not in m:
-                    secilen = ((m.get("result") or {}).get("outcome") or {}).get("optionId")
+                    sonuc = (m.get("result") or {}).get("outcome") or {}
+                    secilen = sonuc.get("optionId") or (
+                        "cancelled" if sonuc.get("outcome") == "cancelled" else None)
                     break
         elif "bekle" in adim:
             time.sleep(adim["bekle"])
@@ -64,7 +71,12 @@ def main():
             yaz({"jsonrpc": "2.0", "id": i, "result": {"protocolVersion": 1,
                  "agentCapabilities": {"loadSession": True}}})
         elif yontem == "session/new":
-            yaz({"jsonrpc": "2.0", "id": i, "result": {"sessionId": "s1"}})
+            OTURUM[0] += 1
+            yaz({"jsonrpc": "2.0", "id": i, "result": {"sessionId": "s%d" % OTURUM[0]}})
+        elif yontem == "session/load":
+            for p in SENARYO.get("yukle", []):
+                yaz({"jsonrpc": "2.0", "method": "session/update", "params": p})
+            yaz({"jsonrpc": "2.0", "id": i, "result": {}})
         elif yontem == "session/prompt":
             prompt_calistir(i)
         elif yontem == "exit":

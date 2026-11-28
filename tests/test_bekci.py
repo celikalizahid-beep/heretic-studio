@@ -419,6 +419,196 @@ class BekciTestleri(unittest.TestCase):
             with self.subTest(komut=komut):
                 self.guvenli("shell", {"command": komut}, True)
 
+    # --- güvenlik turu 4 ---
+    def test_yazma_ters_denetim_yol_anahtarlari(self):
+        W = "C:\\Windows\\x"
+        for girdi in [{"dst": W}, {"src": W}, {"source": W}, {"location": W},
+                      {"uri": "file:///C:/Windows/x"}, {"url": "file://sunucu/pay/x"}, {"out": "..\\x"},
+                      {"into": "..\\x"}, {"loc": "..\\x"}, {"dest": {"value": W}},
+                      {"files": [{"name": "x", "location": W}]}, {"files": {W: "content"}},
+                      {"changes": {"..\\..\\x.cs": {"content": "a"}}}, {"files": [[W, "content"]]},
+                      {"Path": W}, {"dest": ["ok.txt", ["..\\x"]]}, {"dest": (W,)},
+                      {"dest": "x\n..\\..\\y"}, {"dest": "ok.txt ; " + W}, {"dest": ".."},
+                      {"data": {"path": W}}]:
+            with self.subTest(girdi=girdi):
+                self.guvenli("write", dict(girdi, path="a.txt"), True)
+        # yol anahtarı olmayan alanlarda klasör dışı yol: ret değil, uyarılı sor
+        for girdi in [{"args": [W]}, {"p": "..\\x"}, {"aciklama": "tasi ..\\x"},
+                      {"dest": W.encode()}, {"dest": {1, 2}}]:
+            with self.subTest(girdi=girdi):
+                self.guvenli("write", dict(girdi, path="a.txt"), False)
+
+    def test_yazma_derin_ic_ice_kapali_basarisiz(self):
+        W = "C:\\Windows\\x"
+        g = {"path": "a.txt"}
+        cur = g
+        for _ in range(40):
+            cur["files"] = {}
+            cur = cur["files"]
+        cur["path"] = W
+        self.guvenli("write", g)
+        x = W
+        for _ in range(40):
+            x = [x]
+        self.guvenli("write", {"path": "a.txt", "x": x})
+        self.guvenli("write", {"path": "a.txt", "dest": x})
+        # 10 kat iç içe (sınırın altında) yol yine bulunur
+        g = {"path": "a.txt"}
+        cur = g
+        for _ in range(10):
+            cur["files"] = {}
+            cur = cur["files"]
+        cur["path"] = W
+        self.guvenli("write", g, True)
+        x = W
+        for _ in range(10):
+            x = [x]
+        self.guvenli("write", {"path": "a.txt", "dest": x}, True)
+        self.guvenli("write", {"path": "a.txt", "x": x}, False)
+        # kabuk aracında da derinlik taşması kabul olmaz
+        y = "dotnet build"
+        for _ in range(40):
+            y = [y]
+        self.guvenli("shell", {"command": y})
+
+    def test_yazma_ters_denetim_yanlis_pozitifleri(self):
+        csproj = ('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType>'
+                  '<TargetFramework>net8.0</TargetFramework><RootNamespace>Sayac</RootNamespace>'
+                  '<AssemblyName>Sayac</AssemblyName></PropertyGroup></Project>')
+        for arac, girdi in [
+            ("write", {"path": "Program.cs", "content": "Console.WriteLine(1);"}),
+            ("text_editor", {"command": "str_replace", "path": "src/A.cs", "old_str": "x", "new_str": "y"}),
+            ("write", {"path": "Sayac/Sayac.csproj", "content": csproj}),
+            ("write", {"path": "A.cs", "content": 'var p = "C:\\\\Temp";\nvar q = @"C:\\Windows\\x";'}),
+            ("write", {"path": "a.txt", "name": "Sayac"}),
+            ("write", {"path": "a.txt", "name": "Step 1: Build"}),
+            ("write", {"path": "a.txt", "name": "What?"}),
+            ("write", {"path": "a.txt", "display_name": "Sayaç <beta>"}),
+            ("write", {"path": "a.txt", "file_type": "cs", "file_encoding": "utf-8"}),
+            ("write", {"path": "a.txt", "output_format": "json"}),
+            ("write", {"path": "a.txt", "target": "net8.0"}),
+            ("write", {"path": "a.txt", "target_url": "https://example.com"}),
+            ("write", {"path": "a.txt", "url": "https://example.com/a/../b"}),
+            ("write", {"path": "a.txt", "direction": "ltr"}),
+            ("write", {"path": "a.txt", "file_pattern": "*.cs"}),
+            ("write", {"path": "a.txt", "dir": "."}),
+            ("write", {"path": "a.txt", "aciklama": "a/b dosyasi"}),
+            ("write", {"path": "a.txt", "src": "src/a.txt"}),
+            ("edit", {"path": "a.cs", "old_string": "x", "new_string": "y", "replace_all": True}),
+            ("str_replace", {"path": "a.cs", "old": "Name", "new": "Output"}),
+            ("edit", {"path": "a.cs", "edits": [{"old": "C:\\Windows", "new": "..\\..\\x"}]}),
+            ("text_editor", {"command": "insert", "path": "a.cs", "insert_line": 3, "new_str": "x"}),
+        ]:
+            with self.subTest(girdi=girdi):
+                self.hep_temiz(arac, girdi)
+
+    def test_yama_basligi_yalniz_yama_alaninda(self):
+        for arac, girdi in [
+            ("write", {"path": "a.sql", "content": "--- Tablo: Kullanicilar\nCREATE TABLE x(id int);\n"}),
+            ("write", {"path": "config.yaml", "content": "--- # Ortam: prod\nkey: 1\n"}),
+            ("write", {"path": "a.txt", "content": "--- Sonuç: tamam\n"}),
+            ("write", {"path": "notes.md", "content": "--- ../ eski notlar\n"}),
+            ("write", {"path": "a.txt", "content": "--- C:\\Temp listesi ---\n+++ ../x\n"}),
+            ("write", {"path": "x.patch", "content": "--- a/x\n+++ b/../../y\n"}),
+            ("write", {"path": "init.lua", "content": "--- @param x number\nfunction f(x) end\n"}),
+            ("write", {"path": "CHANGELOG.md", "content": "--- v1.2 (2026-11-28) ---\n"}),
+            ("developer__text_editor", {"command": "write", "path": "README.md",
+                                        "file_text": "# Başlık\n\na | b\n--- | ---\n1 | 2\n"}),
+            ("developer__text_editor", {"command": "write", "path": "README.md",
+                                        "file_text": "---\ntitle: x\n---\n# Doc\n"}),
+        ]:
+            with self.subTest(girdi=girdi):
+                self.hep_temiz(arac, girdi)
+
+    def test_yama_hunk_icerigi_baslik_sayilmaz(self):
+        for p in [
+            "--- a/a.sql\n+++ b/a.sql\n@@ -1,2 +1,1 @@\n-- yorum: tablo\n--- yorum: eski\n SELECT 1;\n",
+            "--- a/a.lua\n+++ b/a.lua\n@@ -1 +1 @@\n--- Not: kaldir\n+-- Not: yeni\n",
+            "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-x\n+++ Sonuc: tamam\n",
+            "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n--- yorum: eski\n+++ x: y\n",
+            "--- a/a.cs\n+++ b/a.cs\n@@ -1 +1 @@\n-x\n+y\n",
+            "diff --git a/A.cs b/A.cs\n--- a/A.cs\n+++ b/A.cs\n@@ -1,2 +1,2 @@\n--- eski yorum\n+--- yeni\n",
+            "--- a/src/A.cs\t2026-11-28 10:00:00\n+++ b/src/A.cs\t2026-11-28 10:01:00\n",
+            "--- /dev/null\n+++ b/new.cs\n@@ -0,0 +1 @@\n+x\n",
+            "*** Begin Patch\n*** Update File: src/A.cs\n@@\n-x\n+y\n*** End Patch",
+            "*** Begin Patch\n*** Add File: b.md\n+--- | ---\n++++ x\n*** End Patch",
+        ]:
+            with self.subTest(p=p):
+                self.hep_temiz("apply_patch", {"path": "a.cs", "patch": p})
+                self.hep_temiz("apply_patch", {"input": p})
+
+    def test_yama_bicimleri_ret(self):
+        W = "C:\\Windows\\x"
+        for p in [
+            "diff --git a/a.cs b/a.cs\nsimilarity index 100%\nrename from a.cs\nrename to ../../x.cs\n",
+            "diff --git a/a.cs b/a.cs\ncopy from a.cs\ncopy to ../../x.cs\n",
+            'diff --git "a/a b.cs" "b/../../x b.cs"\n',
+            '--- "a/a.cs"\n+++ "b/../../x.cs"\n@@ -1 +1 @@\n-a\n+b\n',
+            "--- a.cs\n+++ ../../x.cs\n",
+            "*** Begin Patch\n*** Update File: a.cs\n*** Move to: ..\\..\\x.cs\n*** End Patch",
+            "*** Begin Patch\n*** Update File:   " + W + "\n*** End Patch",
+            "*** Begin Patch\n*** Update File:\t" + W + "\n*** End Patch",
+            "*** Begin Patch\n***  Add File: ..\\x\n*** End Patch",
+            "*** Begin Patch\r\n*** Add File: ..\\x\r\n+x\r\n*** End Patch",
+            "  *** Add File: ..\\x\n",
+            "*** Begin Patch\n*** add file: ..\\x\n*** End Patch",
+            "*** Begin Patch\n*** DELETE FILE: " + W + "\n*** End Patch",
+            "Index: ../../x.cs\n===\n",
+            "*** a.cs\n--- ../../x.cs\n",
+            "--- a/a.cs\n+++ b/a.cs\n@@ -1 +1 @@\n-x\n+y\n--- a/b.cs\n+++ b/../../x.cs\n@@ -1 +1 @@\n-x\n+y\n",
+        ]:
+            with self.subTest(p=p):
+                self.guvenli("apply_patch", {"path": "a.cs", "patch": p}, True)
+                self.guvenli("apply_patch", {"input": p}, True)
+        self.guvenli("edit", {"path": "a.cs", "diff": "--- a/a.cs\n+++ b/../../x.cs\n"}, True)
+
+    def test_yama_belirsiz_baslik_uyarili_sor(self):
+        for p in [
+            "+++ b/a.cs\t\n--- a/../../x.cs\n",
+            "+++\tb/../../x.cs\n",
+            "+++  b/../../x.cs\n",
+            "*** Begin Patch\n*** Add File\n+x\n*** End Patch",
+            "diff --git garip\n",
+            "--- a/a.cs\n+++ b/a.cs\n@@\n-x\n--- a/b.cs\n+++ b/../../x.cs\n@@\n+y\n",
+        ]:
+            with self.subTest(p=p):
+                self.guvenli("apply_patch", {"path": "a.cs", "patch": p}, False)
+
+    def test_atla_zehirlenmesi(self):
+        for komut in ['echo "\\backup" & copy a \\backup', 'echo "D: x" & copy a D:',
+                      "echo 'D: x' & copy a.txt D:", 'echo "\\bfoo" & copy a \\bfoo']:
+            with self.subTest(komut=komut):
+                self.guvenli("shell", {"command": komut}, False)
+        self.hep_temiz("shell", {"command": 'echo "\\backup" "\\bfoo"'})
+        self.guvenli("shell", {"command": "Get-ChildItem Registry::HKEY_LOCAL_MACHINE\\Software"}, False)
+
+    def test_powershell_enc_her_konumda(self):
+        for komut in ["powershell -NoProfile /enc X", "powershell -nop /e X", "powershell -NoProfile /EC X",
+                      "powershell -w hidden /EncodedCommand X", "powershell /enc X", "pwsh -NoProfile -e X",
+                      "powershell -NoLogo -NonInteractive –e X", "powershell -e:X"]:
+            with self.subTest(komut=komut):
+                self.guvenli("shell", {"command": komut}, True)
+        for komut in ['pwsh -c "xcopy src dst /e /i"', 'powershell -Command "robocopy a b /e"',
+                      "powershell -NoProfile -File b.ps1 /e", "powershell -ExecutionPolicy Bypass -File b.ps1",
+                      "powershell -nop; xcopy a b /e"]:
+            with self.subTest(komut=komut):
+                self.hep_temiz("shell", {"command": komut})
+
+    def test_iex_clc_ve_git_branch_konumlari(self):
+        for komut in ["echo a\niex $x", "echo a\r\niex $x", "% {iex $_}", "dir | % { iex $_ }",
+                      "iex -Command $x", "iex -c $x", "{iex $x}", "  iex $x", "echo a && iex $x",
+                      "echo a\nclc a.cs", "% {clc a.cs}", "clc -Path a.cs",
+                      "git branch -D x", "git branch -df x", "git branch -d -f x",
+                      "git branch --delete --force x", "git branch -Dr origin/x", "git branch -d --force x",
+                      "git push --mirror", "git push origin --prune"]:
+            with self.subTest(komut=komut):
+                self.guvenli("shell", {"command": komut}, True)
+        for komut in ["git branch -d x", "git branch -dr origin/x", "git branch -a", "git branch -f main HEAD",
+                      "iex -S mix", "iex.bat -S mix", "mix iex", "echo iex", "Get-Help iex", "python clc.py",
+                      "npm i clc", "echo clc"]:
+            with self.subTest(komut=komut):
+                self.hep_temiz("shell", {"command": komut})
+
     def test_eksik_girdi_cokmez(self):
         self.assertEqual(ajan.degerlendir("shell", {}, self.T, self.K, set()).tur, "sor")
         self.assertEqual(ajan.degerlendir("write", {}, self.T, self.K, set()).tur, "sor")

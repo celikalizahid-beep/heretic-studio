@@ -32,16 +32,22 @@ VARSAYILAN_KURALLAR = {
         r"cipher\s+/w", r"takeown", r"icacls",
         r"shutil\.rmtree", r"os\.(remove|unlink|rmdir|removedirs)", r"\.unlink\(", r"\.rmdir\(",
         r"rimraf", r"git\s+(-\w\s+\S+\s+)*clean", r"git\s+reset\b[^;&|]*--hard",
-        r"git\s+push\b[^;&|]*(\s-f\b|--force|\s\+|--delete|\s-d\b|\s:\S)[^;&|]*",
-        r"git\s+branch\s+(?-i:-D)",
+        r"git\s+push\b[^;&|]*(\s-f\b|--force|--mirror|--prune|\s\+|--delete|\s-d\b|\s:\S)[^;&|]*",
+        r"git\s+branch\b[^;&|\n]*\s(?-i:-[a-zA-Z]*D[a-zA-Z]*)",
+        r"git\s+branch\b(?=[^;&|\n]*\s(?-i:-[a-zA-Z]*d[a-zA-Z]*|--delete)(?![\w-]))"
+        r"(?=[^;&|\n]*\s(?-i:-[a-zA-Z]*f[a-zA-Z]*|--force)(?![\w-]))",
         r"set-executionpolicy", r"shutdown", r"bcdedit", r"vssadmin",
         r"\[(System\.)?IO\.(File|Directory)\]::Delete", r"::Delete\(", r"\.Delete\(", r"(?:%|foreach(?:-object)?)\s+Delete", r"robocopy\b[^;&|]*/(MIR|PURGE)",
         r"restart-computer", r"stop-computer", r"clear-content", r"invoke-expression",
-        r"(?:^|[;&|(])\s*clc(?![\w.-])",
-        r"(?:^|[;&|(])\s*iex(?=\s*(?:[$\"'(@]|$|[;&|)]))",
+        r"(?:^|[\r\n;&|({])\s*clc(?![\w.-])",
+        r"(?:^|[\r\n;&|({])\s*iex(?=\s*(?:[$\"'(@{]|$|[\r\n;&|)}]|-c))",
         r"""__import__\(\s*['"]os['"]\s*\)\.(remove|unlink|rmdir)""",
         r"-enc(odedcommand)?", r"-ec",
-        r"(?:powershell|pwsh)(?:\.exe)?\b(?:.*[-\u2013\u2014]|\s+/)" + _onek_zinciri("encodedcommand"),
+        # powershell/pwsh \u00e7a\u011fr\u0131s\u0131nda -Command/-File arg\u00fcman\u0131ndan \u00f6nceki herhangi bir -e\u2026 / /e\u2026 / \u2013e\u2026
+        r"(?:powershell|pwsh)(?:\.exe)?(?![\w-])"
+        r"(?:\s+(?![-\u2013\u2014/]+(?:" + _onek_zinciri("command") + "|" + _onek_zinciri("file")
+        + r"|cwa|commandwithargs)(?![\w-]))[^\s;&|]+)*?"
+        r"\s+[-\u2013\u2014/]+(?:" + _onek_zinciri("encodedcommand") + r"|ec)",
     ],
     "hep_kabul_yasak_araclar": [],
 }
@@ -130,8 +136,8 @@ def yol_icinde_mi(yol: str, cwd: Path) -> bool:
     """Yol (ortam değişkenleri/~ açıldıktan sonra) cwd içinde mi? Emin değilse False."""
     try:
         p = os.path.expanduser(os.path.expandvars(str(yol).strip().strip("\"'")))
-        if "%" in p or "$env:" in p.lower() or "\x00" in p:  # açılamayan değişken / NUL
-            return False
+        if "%" in p or re.search(r"\$\{?[A-Za-z_]", p) or any(ord(c) < 32 for c in p):
+            return False  # açılamayan değişken ($env:, $HOME, %X%) / NUL ve denetim karakterleri
         drive, rest = os.path.splitdrive(p)
         if not p or ":" in rest:  # boş / akış (ADS) yolu
             return False
@@ -149,7 +155,7 @@ def yol_icinde_mi(yol: str, cwd: Path) -> bool:
 
 _DRIVE_RX = re.compile(r"(?<![\w])[A-Za-z]:[\\/]\S*")
 _DRIVE_BARE_RX = re.compile(r"^[A-Za-z]:(?![\\/])")
-_HIVE_RX = re.compile(r"(?<![\w$])(?:hkcu|hklm|hkcr|hku|hkcc):", re.IGNORECASE)
+_HIVE_RX = re.compile(r"(?<![\w$])(?:hkcu|hklm|hkcr|hku|hkcc):|registry::", re.IGNORECASE)
 _PROVIDER_RX = re.compile(r"(?<![\w$])(?:env|cert|function|variable|alias|wsman|temp):"
                           r"(?=[\\/]|\s*(?:$|[|;&)]))", re.IGNORECASE)
 _BILINEN_SECENEKLER = {
@@ -185,12 +191,21 @@ def _cwd_ifadelerini_cikar(komut: str, cwd: Path) -> str:
     return komut
 
 
-def _disari_mi(komut: str, cwd: Path, ham: bool = True, atla: "set | None" = None) -> bool:
+def _disari_mi(komut: str, cwd: Path, ham: bool = True, atla: "set | None" = None,
+               harita: "list | None" = None) -> bool:
     """cwd ifadeleri önceden çıkarılmış metni tarar.
 
     Ham geçişte tırnak içindeki kaçış/sürücü benzeri metinler ("A: 1", "\\bfoo") `atla` kümesine
-    eklenir; tırnaksız (normalleştirilmiş) geçiş aynı belirteçleri atlar."""
+    normalleştirilmiş metindeki KONUMLARIYLA eklenir (`harita`: ham indeks -> normal indeks);
+    tırnaksız geçiş yalnız o konumdaki belirteci atlar, aynı metnin başka bir geçişini değil."""
     atla = atla if atla is not None else set()
+
+    def atlanir(m):
+        return (not ham) and m.start() in atla
+
+    def kaydet(m):
+        if harita is not None:
+            atla.add(harita[m.start()])
     if (_PS_DEGISKEN_RX.search(komut) or _PROVIDER_RX.search(komut) or _HIVE_RX.search(komut)
             or _CD_CIKIS_RX.search(komut)):
         return True
@@ -201,19 +216,19 @@ def _disari_mi(komut: str, cwd: Path, ham: bool = True, atla: "set | None" = Non
         if _CD_BITISIK_RX.match(tok):
             return True
         if _DRIVE_BARE_RX.match(tok):
-            if tok in atla:
+            if atlanir(m):
                 continue
             # "A: 1" gibi tırnak içi metin değil, gerçek sürücü belirteci ("D: " hâlâ sürücü)
             kalan = komut[m.end():].lstrip()
             if ham and onceki in ("\"", "'") and sonraki.isspace() and kalan and kalan[0] not in "\"'":
-                atla.add(tok)
+                kaydet(m)
                 continue
             return True
         if _KACIS_RX.match(tok):
-            if tok in atla:
+            if atlanir(m):
                 continue
             if ham and onceki in ("\"", "'"):
-                atla.add(tok)
+                kaydet(m)
                 continue
             if len(tok) == 2:  # tek karakterlik kaçış
                 continue
@@ -247,45 +262,289 @@ def _disari_mi(komut: str, cwd: Path, ham: bool = True, atla: "set | None" = Non
 def komutta_disari_yol(komut: str, cwd: Path) -> bool:
     """Komuttaki bir yol belirteci cwd dışını gösteriyorsa True."""
     komut = _cwd_ifadelerini_cikar(str(komut), cwd)  # tırnaklar silinmeden önce
+    harita, n = [], 0
+    for ch in komut:
+        harita.append(n)
+        if ch not in "^`\"'":
+            n += 1
     atla = set()
-    return _disari_mi(komut, cwd, True, atla) or _disari_mi(_normalize(komut), cwd, False, atla)
+    return (_disari_mi(komut, cwd, True, atla, harita)
+            or _disari_mi(_normalize(komut), cwd, False, atla))
 
 
-_YOL_ANAHTAR_RX = re.compile(r"path|file(?!_text)|dest|target|dir|output|^to$|name$", re.IGNORECASE)
-_YAMA_SATIRLARI = (
-    re.compile(r"^\+\+\+ (?:b/)?([^\t\r\n]+)", re.MULTILINE),
-    re.compile(r"^--- (?:a/)?([^\t\r\n]+)", re.MULTILINE),
-    re.compile(r"^\*\*\* (?:Update File|Add File|Delete File|Move to): ([^\r\n]+)", re.MULTILINE),
-    re.compile(r"^diff --git a/(\S+) b/(\S+)", re.MULTILINE),
-)
+# --- Yazma araçları: ters denetim -------------------------------------------
+# İçerik alanları dışındaki HER metin ve HER sözlük anahtarı (her derinlikte) gezilir.
+# Yol benzeri olup klasör dışını gösteren değer: yol anahtarı altında ya da sözlük
+# anahtarıysa ret, başka yerdeyse uyarılı sor. Derinlik taşması / JSON dışı tür: uyarılı sor.
+_DERINLIK = 32
+_ICERIK_ANAHTARLARI = frozenset({
+    "content", "file_text", "text", "old_str", "new_str", "old_string", "new_string",
+    "old", "new", "patch", "diff", "input", "body", "data"})
+_YOL_ANAHTAR_RX = re.compile(
+    r"path|file(?!_text)|dest|dst|src|source|target|dir|output|location|uri|url|into|^to$|^out$|^loc$|name$",
+    re.IGNORECASE)
+_URL_RX = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+://")
+_YOL_ISARET_RX = re.compile(r"^[A-Za-z]:|%[A-Za-z_][\w()]*%|\$\{?env:|\$\{?home\b", re.IGNORECASE)
 
 
-def _yol_degerleri(obj, anahtar="", derinlik=0):
-    """Yol benzeri anahtarlı tüm metin değerlerini (her derinlikte) üretir."""
-    if derinlik > 8:
-        return
-    if isinstance(obj, str):
-        if obj.strip() and _YOL_ANAHTAR_RX.search(anahtar):
-            yield obj
-    elif isinstance(obj, dict):
+def _yol_bicimli(s: str) -> bool:
+    """Metin bir dosya yoluna benziyor mu? (http(s) vb. URL'ler yol değildir; file:// yoldur.)"""
+    t = s.strip().strip("\"'")
+    if not t:
+        return False
+    if t.lower().startswith("file:"):
+        return True
+    if _URL_RX.match(t):
+        return False
+    return "\\" in t or "/" in t or t.startswith(("~", "..")) or bool(_YOL_ISARET_RX.search(t))
+
+
+def _uri_coz(s: str) -> str:
+    """file:///C:/x -> C:/x ; file://sunucu/pay -> \\\\sunucu\\pay ; diğerleri aynen."""
+    t = s.strip().strip("\"'")
+    if not t.lower().startswith("file:"):
+        return s
+    from urllib.parse import unquote, urlsplit
+    u = urlsplit(t)
+    yol = unquote(u.path)
+    if u.netloc and u.netloc.lower() != "localhost":
+        return "\\\\" + u.netloc + yol.replace("/", "\\")
+    if re.match(r"^/[A-Za-z]:", yol):
+        yol = yol[1:]
+    return yol or "/"
+
+
+def _yapi_sorunu(obj, derinlik=0) -> "str | None":
+    """JSON dışı tür ya da aşırı iç içelik varsa açıklama döner."""
+    if derinlik > _DERINLIK:
+        return "Girdi çok derin iç içe"
+    if obj is None or isinstance(obj, (str, bool, int, float)):
+        return None
+    if isinstance(obj, dict):
         for k, v in obj.items():
-            yield from _yol_degerleri(v, str(k), derinlik + 1)
-    elif isinstance(obj, (list, tuple)):
+            if not isinstance(k, str):
+                return "Beklenmeyen girdi türü"
+            s = _yapi_sorunu(v, derinlik + 1)
+            if s:
+                return s
+        return None
+    if isinstance(obj, (list, tuple)):
         for v in obj:
-            yield from _yol_degerleri(v, anahtar, derinlik + 1)
+            s = _yapi_sorunu(v, derinlik + 1)
+            if s:
+                return s
+        return None
+    return "Beklenmeyen girdi türü"
 
 
-def _yama_yollari(obj) -> list:
-    """Yama/diff başlıklarındaki dosya yolları (+++ b/x, *** Add File: x ...)."""
-    yollar = []
-    for metin in _metinler(obj):
-        for rx in _YAMA_SATIRLARI:
-            for m in rx.finditer(metin):
-                for g in m.groups():
-                    g = g.strip()
-                    if g and g != "/dev/null":
-                        yollar.append(g)
-    return yollar
+class _YazmaDenetimi:
+    def __init__(self, cwd: Path, yama_araci: bool):
+        self.cwd = cwd
+        self.yama_araci = yama_araci
+        self.ret = []      # klasör dışı kesin hedefler
+        self.uyarilar = []
+        self.yollar = []   # bulunan hedef yollar ("yol anlaşılamadı" denetimi için)
+
+    def _uyar(self, metin):
+        if metin not in self.uyarilar:
+            self.uyarilar.append(metin)
+
+    def yol(self, s: str, yol_anahtari: bool):
+        if not _yol_bicimli(s):
+            return
+        if not yol_icinde_mi(_uri_coz(s), self.cwd):
+            if yol_anahtari:
+                self.ret.append(s)
+            else:
+                self._uyar("Girdide klasör dışı yol var")
+            return
+        if any(_yol_bicimli(t) and not yol_icinde_mi(_uri_coz(t), self.cwd) for t in s.split() if t != s):
+            self._uyar("Girdide klasör dışı yol var")
+
+    def gez(self, obj, anahtar="", derinlik=0, ust_yol=False):
+        if derinlik > _DERINLIK:
+            self._uyar("Girdi çok derin iç içe")
+            return
+        k = anahtar.lower()
+        if isinstance(obj, str):
+            if self.yama_araci or k in ("patch", "diff", "input") or "patch" in k or "diff" in k:
+                _yama_incele(obj, self)
+            if k in _ICERIK_ANAHTARLARI:
+                return
+            yol_anahtari = ust_yol or bool(_YOL_ANAHTAR_RX.search(anahtar))
+            if yol_anahtari and obj.strip():
+                self.yollar.append(obj)
+            if k in _YOL_ANAHTARLARI and obj.strip() and not yol_icinde_mi(obj, self.cwd):
+                self.ret.append(obj)  # birincil yol alanı: biçimden bağımsız
+            self.yol(obj, yol_anahtari)
+        elif isinstance(obj, dict):
+            for ak, v in obj.items():
+                if not isinstance(ak, str):
+                    self._uyar("Beklenmeyen girdi türü")
+                    continue
+                self.yol(ak, True)
+                self.gez(v, ak, derinlik + 1, ust_yol or bool(_YOL_ANAHTAR_RX.search(anahtar)))
+        elif isinstance(obj, (list, tuple)):
+            for v in obj:
+                self.gez(v, anahtar, derinlik + 1, ust_yol)
+        elif obj is None or isinstance(obj, (bool, int, float)):
+            if k in _YOL_ANAHTARLARI:
+                self._uyar("Yazılacak yol anlaşılamadı")
+        else:
+            self._uyar("Beklenmeyen girdi türü")
+
+
+# --- Yama başlıkları -----------------------------------------------------------
+_HUNK_RX = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+_CODEX_RX = re.compile(r"^\*\*\*\s*(?:(?:add|update|delete)\s*file|move\s*to)\s*:\s*(.*)$", re.IGNORECASE)
+_CODEX_BENZER_RX = re.compile(r"^\*\*\*\s*(?:add|update|delete|move)\b", re.IGNORECASE)
+_CODEX_SINIR_RX = re.compile(r"^\*\*\*\s*(begin|end)\s+patch\b", re.IGNORECASE)
+_BIRLESIK_RX = re.compile(r"^(---|\+\+\+)[ \t]+(.*)$")
+_BAGLAM_ARALIK_RX = re.compile(r"^(?:\*\*\* \d+(?:,\d+)? \*\*\*\*|--- \d+(?:,\d+)? ----)\s*$")
+_UZANTI_RX = re.compile(r"^(?:rename|copy)\s+(?:from|to)\s+(.*)$", re.IGNORECASE)
+_GIT_YOL = r'(?:"((?:[^"\\]|\\.)*)"|(\S+))'
+_GIT_RX = re.compile(r"^diff --git\s+" + _GIT_YOL + r"\s+" + _GIT_YOL + r"\s*$")
+_GIT_BOSLUKLU_RX = re.compile(r"^diff --git\s+a/(.+) b/(.+)$")
+
+
+def _yama_yolu(ham: str, onek=True) -> "str | None":
+    """Başlık yolunu temizler: tırnak, sekmeden sonraki tarih, a/ b/ öneki. Bozuksa None."""
+    s = ham.strip()
+    if s.startswith('"'):
+        m = re.match(r'"((?:[^"\\]|\\.)*)"', s)
+        if not m:
+            return None
+        s = re.sub(r"\\(.)", r"\1", m.group(1))
+    else:
+        s = s.split("\t")[0].strip()
+    if s in ("/dev/null", "NUL", "nul"):
+        return ""
+    if onek and re.match(r"^[ab]/", s):
+        s = s[2:]
+    return s
+
+
+def _yama_incele(metin: str, d: "_YazmaDenetimi"):
+    """Yama/diff metnindeki hedef dosya yollarını denetler.
+
+    Yalnızca başlık bölgesindeki (bir dosya bölümünün ilk @@'sinden önce) ve doğrudan
+    eşleşmiş '--- '/'+++ ' satırları başlıktır; sayılı hunk gövdesi sayıya göre tüketilir.
+    Kesin başlık dışarıdaysa ret; belirsiz/bozuk başlık uyarılı sor."""
+    def kesin(ham, onek=True):
+        p = _yama_yolu(ham, onek)
+        if p is None or (onek is False and not p):
+            d._uyar("Yama başlığı anlaşılamadı")
+            return
+        if p:
+            d.yollar.append(p)
+            if not yol_icinde_mi(p, d.cwd):
+                d.ret.append(p)
+
+    def belirsiz(ham):
+        p = _yama_yolu(ham)
+        if p and _yol_bicimli(p) and not yol_icinde_mi(p, d.cwd):
+            d._uyar("Yama başlığı anlaşılamadı")
+
+    satirlar = metin.splitlines()
+    hunk = False
+    kalan = None  # sayılı hunk: [eski, yeni]; sayısız: None
+    codex = False
+    i = 0
+    while i < len(satirlar):
+        s = satirlar[i]
+        sonraki = satirlar[i + 1] if i + 1 < len(satirlar) else None
+        i += 1
+        # Bölüm başlatanlar (hunk gövdesi ' ', '+', '-', '\' ile başlar; bunlar olamaz)
+        if s.startswith("diff --git"):
+            hunk, codex = False, False
+            m = _GIT_RX.match(s)
+            if m:
+                for tirnakli, ham in ((m.group(1), m.group(2)), (m.group(3), m.group(4))):
+                    kesin('"%s"' % tirnakli if tirnakli is not None else ham)
+            else:
+                m = _GIT_BOSLUKLU_RX.match(s)
+                if m:
+                    kesin(m.group(1), onek=False)
+                    kesin(m.group(2), onek=False)
+                else:
+                    d._uyar("Yama başlığı anlaşılamadı")
+            continue
+        if s.startswith("Index:"):
+            hunk = False
+            kesin(s[len("Index:"):], onek=False)
+            continue
+        if hunk:
+            c = s[:1]
+            if kalan is not None:
+                if c in (" ", "-", "+", "\\") or s == "":
+                    if c != "\\":
+                        if c != "+":
+                            kalan[0] -= 1
+                        if c != "-":
+                            kalan[1] -= 1
+                    if kalan[0] <= 0 and kalan[1] <= 0:
+                        hunk = False
+                    continue
+                hunk = False
+            else:
+                if c in (" ", "-", "+", "\\") or s == "":
+                    if not codex:
+                        m = _BIRLESIK_RX.match(s)
+                        n = _BIRLESIK_RX.match(sonraki) if sonraki is not None else None
+                        if m and n and m.group(1) == "---" and n.group(1) == "+++":
+                            belirsiz(m.group(2))
+                            belirsiz(n.group(2))
+                    continue
+                if not s.startswith("@@"):
+                    hunk = False
+        # Başlık bölgesi
+        t = s.lstrip()
+        if t.startswith("***"):
+            m = _CODEX_RX.match(t)
+            if m:
+                codex = True
+                kesin(m.group(1), onek=False)
+                continue
+            if _CODEX_BENZER_RX.match(t):
+                d._uyar("Yama başlığı anlaşılamadı")
+                continue
+            m = _CODEX_SINIR_RX.match(t)
+            if m:
+                codex = m.group(1).lower() == "begin"
+                continue
+            if t.startswith("****") or _BAGLAM_ARALIK_RX.match(t) or codex:
+                continue
+            # bağlam diff'i: '*** eski' + '--- yeni'
+            if s.startswith(("*** ", "***\t")) and sonraki is not None and _BIRLESIK_RX.match(sonraki) \
+                    and sonraki.startswith("---") and not _BAGLAM_ARALIK_RX.match(sonraki):
+                kesin(s[3:])
+                kesin(_BIRLESIK_RX.match(sonraki).group(2))
+                i += 1
+                continue
+            belirsiz(t[3:])
+            continue
+        if s.startswith("@@"):
+            hunk = True
+            m = _HUNK_RX.match(s)
+            kalan = [int(m.group(1) or 1), int(m.group(2) or 1)] if m else None
+            if kalan is not None and kalan[0] <= 0 and kalan[1] <= 0:
+                hunk = False
+            continue
+        if codex:
+            continue
+        m = _BIRLESIK_RX.match(s)
+        if m:
+            n = _BIRLESIK_RX.match(sonraki) if sonraki is not None else None
+            if m.group(1) == "---" and n and n.group(1) == "+++":
+                kesin(m.group(2))
+                kesin(n.group(2))
+                i += 1
+            else:
+                belirsiz(m.group(2))
+            continue
+        m = _UZANTI_RX.match(s)
+        if m:
+            kesin(m.group(1), onek=False)
 
 
 def _yazma_araci_mi(arac: str) -> bool:
@@ -296,7 +555,7 @@ def _yazma_araci_mi(arac: str) -> bool:
 
 def _metinler(obj, derinlik=0) -> list:
     """Bir girdideki tüm metinleri (iç içe liste/sözlük dahil) düzleştirir."""
-    if derinlik > 8 or obj is None or isinstance(obj, bool):
+    if derinlik > _DERINLIK or obj is None or isinstance(obj, bool):
         return []
     if isinstance(obj, str):
         return [obj]
@@ -352,19 +611,19 @@ def degerlendir(arac: str, girdi: dict, cwd: Path, kurallar: dict, hep_kabul: se
             isinstance(cmd, str) or (isinstance(cmd, list) and all(isinstance(c, str) for c in cmd))):
         uyarilar.append("Komut biçimi beklenmedik")
 
-    # 3. Klasör sınırı
+    sorun = _yapi_sorunu(girdi)
+    if sorun:
+        uyarilar.append(sorun)
+
+    # 3. Klasör sınırı (yazma araçları: ters denetim, bkz. _YazmaDenetimi)
     if yazma:
-        yollar = [girdi.get(k) for k in _YOL_ANAHTARLARI if k in girdi]
-        gecerli = [y for y in yollar if isinstance(y, str) and y.strip()]
-        for yol in gecerli:
-            if not yol_icinde_mi(yol, cwd):
-                return Karar("ret", "sohbet klasörü dışına yazma")
-        if not gecerli or len(gecerli) != len(yollar):
-            uyarilar.append("Yazılacak yol anlaşılamadı")
-        # Listede olmayan/iç içe yol benzeri alanlar ve yama başlıkları da klasör içinde olmalı
-        for yol in list(_yol_degerleri(girdi)) + _yama_yollari(girdi):
-            if not yol_icinde_mi(yol, cwd):
-                return Karar("ret", "sohbet klasörü dışına yazma")
+        d = _YazmaDenetimi(cwd, "patch" in arac)
+        d.gez(girdi)
+        if d.ret:
+            return Karar("ret", "sohbet klasörü dışına yazma")
+        if not d.yollar:
+            d._uyar("Yazılacak yol anlaşılamadı")
+        uyarilar += [u for u in d.uyarilar if u not in uyarilar]
     tum = _birlestir(girdi)
     if tum and komutta_disari_yol(komut if yazma else tum, cwd):
         uyarilar.append("Klasör dışına erişiyor")

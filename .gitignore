@@ -1,0 +1,10 @@
+*.exe
+build/
+dist/
+*.spec
+motor/
+__pycache__/
+*.pyc
+sunucu.log
+ayarlar.json
+.superpowers/

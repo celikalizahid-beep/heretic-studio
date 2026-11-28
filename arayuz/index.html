@@ -1,0 +1,938 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Heretic Studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%237c5cff'/%3E%3Cpath d='M9 8v16M23 8v16M9 16h14' stroke='white' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#0e0f13; --panel:#16181f; --panel2:#1c1f28; --line:#2a2e3a; --line2:#353a49;
+  --text:#e8eaf0; --muted:#9aa1b2; --faint:#6b7285;
+  --accent:#7c5cff; --accent2:#9b84ff; --accent-bg:rgba(124,92,255,.14);
+  --ok:#34c48b; --ok-bg:rgba(52,196,139,.13); --warn:#f0b43c; --warn-bg:rgba(240,180,60,.13);
+  --bad:#ff5d6c; --bad-bg:rgba(255,93,108,.13); --info:#4aa8ff;
+  --r:12px; --mono:"Cascadia Mono","Consolas",ui-monospace,monospace;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--text);font:14px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;display:flex;overflow:hidden}
+button,input,select,textarea{font:inherit;color:inherit}
+a{color:var(--accent2)}
+/* kenar çubuğu */
+aside{width:236px;flex:none;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:18px 12px}
+.logo{display:flex;align-items:center;gap:10px;padding:2px 8px 18px;font-weight:700;font-size:16px;letter-spacing:.2px}
+.logo i{width:30px;height:30px;border-radius:9px;background:linear-gradient(135deg,var(--accent),#c04bff);display:grid;place-items:center;font-style:normal;font-size:15px}
+nav button{display:flex;align-items:center;gap:11px;width:100%;padding:9px 12px;margin:2px 0;border:0;border-radius:9px;background:none;color:var(--muted);cursor:pointer;text-align:left;font-size:14px}
+nav button:hover{background:var(--panel2);color:var(--text)}
+nav button.on{background:var(--accent-bg);color:var(--text)}
+nav button svg{width:18px;height:18px;flex:none}
+nav .badge{margin-left:auto;font-size:11px;padding:1px 8px;border-radius:99px;background:var(--accent);color:#fff}
+nav .badge.ask{background:var(--warn);color:#1a1300}
+.side-bottom{margin-top:auto;display:flex;flex-direction:column;gap:10px}
+.gpu{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:12px;color:var(--muted)}
+.gpu b{color:var(--text);font-weight:600;display:block;font-size:12.5px;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar{height:6px;border-radius:9px;background:var(--line);overflow:hidden;margin:4px 0 6px}
+.bar>div{height:100%;background:var(--accent);border-radius:9px;transition:width .4s}
+/* ana alan */
+main{flex:1;display:flex;flex-direction:column;min-width:0}
+header{display:flex;align-items:center;gap:12px;padding:14px 26px;border-bottom:1px solid var(--line);background:var(--bg)}
+header .path{flex:1;min-width:0;display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px}
+header .path code{color:var(--text);background:var(--panel2);border:1px solid var(--line);padding:4px 10px;border-radius:8px;font-family:var(--mono);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.content{flex:1;overflow:auto;padding:24px 26px 40px}
+.view{display:none;max-width:1180px;margin:0 auto}
+.view.on{display:block}
+h1{font-size:22px;margin:0 0 4px;font-weight:650}
+.sub{color:var(--muted);margin:0 0 20px}
+h2{font-size:15px;margin:0 0 12px;font-weight:620}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:18px}
+.grid{display:grid;gap:16px}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:1000px){.g3,.g4{grid-template-columns:repeat(2,minmax(0,1fr))}.g2{grid-template-columns:1fr}}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:8px 14px;border-radius:9px;border:1px solid var(--line2);background:var(--panel2);cursor:pointer;font-size:13.5px;white-space:nowrap}
+.btn:hover{border-color:var(--faint)}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.pri:hover{background:var(--accent2)}
+.btn.bad{color:var(--bad);border-color:rgba(255,93,108,.4)}
+.btn.bad:hover{background:var(--bad-bg)}
+.btn.ghost{background:none;border-color:transparent;color:var(--muted)}
+.btn.ghost:hover{color:var(--text);background:var(--panel2)}
+.btn.sm{padding:5px 10px;font-size:12.5px}
+.btn.lg{padding:11px 20px;font-size:15px;font-weight:600}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.spacer{flex:1}
+label.f{display:block;font-size:12.5px;color:var(--muted);margin:0 0 5px}
+.field{margin-bottom:14px}
+.hint{font-size:12px;color:var(--faint);margin-top:4px}
+input[type=text],input[type=number],input[type=password],select,textarea{width:100%;background:var(--bg);border:1px solid var(--line2);border-radius:9px;padding:8px 11px;outline:none}
+input:focus,select:focus,textarea:focus{border-color:var(--accent)}
+textarea{resize:vertical;min-height:70px}
+input[type=range]{width:100%;accent-color:var(--accent)}
+input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px}
+.check{display:flex;gap:9px;align-items:flex-start;cursor:pointer;margin-bottom:10px}
+.check span small{display:block;color:var(--faint);font-size:12px}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:99px;font-size:12px;background:var(--panel2);border:1px solid var(--line);color:var(--muted)}
+.chip.ok{background:var(--ok-bg);border-color:transparent;color:var(--ok)}
+.chip.warn{background:var(--warn-bg);border-color:transparent;color:var(--warn)}
+.chip.bad{background:var(--bad-bg);border-color:transparent;color:var(--bad)}
+.chip.acc{background:var(--accent-bg);border-color:transparent;color:var(--accent2)}
+.dot{width:7px;height:7px;border-radius:50%;background:currentColor}
+.stat{padding:16px}
+.stat .k{font-size:12px;color:var(--muted)}
+.stat .v{font-size:24px;font-weight:650;margin-top:2px}
+.stat .d{font-size:12px;color:var(--faint)}
+.empty{color:var(--faint);text-align:center;padding:34px 10px}
+.list>*+*{margin-top:12px}
+.item{display:flex;gap:16px;align-items:center}
+.item .t{font-weight:600;font-size:14.5px;word-break:break-all}
+.item .m{font-size:12.5px;color:var(--muted)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;font-weight:500;color:var(--faint);font-size:12px;padding:6px 10px;border-bottom:1px solid var(--line)}
+td{padding:7px 10px;border-bottom:1px solid var(--line)}
+tr:last-child td{border-bottom:0}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+/* işlem ekranı */
+pre.log{margin:0;background:#08090c;border:1px solid var(--line);border-radius:10px;padding:14px;height:420px;overflow:auto;font:12.5px/1.45 var(--mono);color:#c9cfdb;white-space:pre-wrap;word-break:break-word}
+.progress-big{height:10px;border-radius:9px;background:var(--line);overflow:hidden}
+.progress-big>div{height:100%;background:linear-gradient(90deg,var(--accent),#c04bff);transition:width .5s}
+/* sohbet */
+.chat-wrap{display:grid;grid-template-columns:300px minmax(0,1fr);gap:16px;height:calc(100vh - 170px);min-height:480px}
+.chat-side{overflow:auto}
+.chat-main{display:flex;flex-direction:column;padding:0;overflow:hidden}
+.msgs{flex:1;overflow:auto;padding:20px}
+.msg{max-width:82%;margin-bottom:14px;padding:10px 14px;border-radius:14px;white-space:pre-wrap;word-break:break-word}
+.msg.user{margin-left:auto;background:var(--accent);color:#fff;border-bottom-right-radius:4px}
+.msg.assistant{background:var(--panel2);border:1px solid var(--line);border-bottom-left-radius:4px}
+.msg.sys{max-width:100%;text-align:center;background:none;color:var(--faint);font-size:12.5px;padding:2px}
+.msg.err{background:var(--bad-bg);color:var(--bad)}
+.msg .meta{display:block;margin-top:6px;font-size:11px;color:var(--faint)}
+.typing::after{content:"▍";animation:blink 1s infinite;color:var(--accent2)}
+@keyframes blink{50%{opacity:0}}
+.composer{display:flex;gap:10px;padding:12px;border-top:1px solid var(--line);background:var(--panel)}
+.composer textarea{min-height:46px;max-height:200px;resize:none}
+/* modal */
+.modal-bg{position:fixed;inset:0;background:rgba(5,6,9,.72);display:none;align-items:center;justify-content:center;z-index:50;padding:20px}
+.modal-bg.on{display:flex}
+.modal{background:var(--panel);border:1px solid var(--line2);border-radius:16px;width:min(640px,100%);max-height:90vh;overflow:auto;padding:22px;box-shadow:0 30px 80px rgba(0,0,0,.5)}
+.modal.wide{width:min(860px,100%)}
+.modal h3{margin:0 0 4px;font-size:17px}
+.modal .orig{font-size:12px;color:var(--faint);margin-bottom:14px}
+.opt{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:11px 14px;margin:6px 0;border-radius:10px;border:1px solid var(--line2);background:var(--panel2);cursor:pointer}
+.opt:hover{border-color:var(--accent)}
+.opt.danger{border-color:rgba(255,93,108,.35)}
+.opt.danger:hover{background:var(--bad-bg)}
+.opt small{display:block;color:var(--faint);font-size:12px}
+tr.pick{cursor:pointer}
+tr.pick:hover td{background:var(--accent-bg)}
+tr.rec td{background:rgba(52,196,139,.07)}
+.toast{position:fixed;bottom:22px;right:22px;z-index:60;display:flex;flex-direction:column;gap:8px}
+.toast div{background:var(--panel2);border:1px solid var(--line2);border-left:3px solid var(--accent);padding:10px 14px;border-radius:10px;max-width:420px;box-shadow:0 10px 30px rgba(0,0,0,.4);font-size:13px}
+.toast div.bad{border-left-color:var(--bad)}
+.toast div.ok{border-left-color:var(--ok)}
+details summary{cursor:pointer;color:var(--muted);margin:6px 0 12px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:13px}
+.kv span:nth-child(odd){color:var(--faint)}
+.mini{font-size:12px;color:var(--faint)}
+</style>
+</head>
+<body>
+
+<aside>
+  <div class="logo"><i>H</i>Heretic Studio</div>
+  <nav id="nav">
+    <button data-v="ana" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Ana Sayfa</button>
+    <button data-v="sohbet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>Sohbet</button>
+    <button data-v="yeni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>Yeni Model</button>
+    <button data-v="calismalar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/></svg>Çalışmalar</button>
+    <button data-v="modeller"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>Modeller</button>
+    <button data-v="islem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 17l6-6-6-6M12 19h8"/></svg>İşlem Ekranı<span class="badge" id="navBadge" hidden></span></button>
+  </nav>
+  <div class="side-bottom">
+    <div class="gpu" id="gpuBox">Ekran kartı bilgisi alınıyor…</div>
+    <button class="btn ghost sm" id="btnKapat">⏻ Uygulamayı kapat</button>
+  </div>
+</aside>
+
+<main>
+  <header>
+    <div class="path">Klasör: <code id="hdrPath">seçilmedi</code></div>
+    <button class="btn sm" id="hdrChange">Klasör değiştir</button>
+  </header>
+  <div class="content">
+
+    <!-- ANA SAYFA -->
+    <section class="view on" id="v-ana">
+      <h1>Hoş geldiniz</h1>
+      <p class="sub">Heretic klasörünüzü seçin; sohbet, yeni model ve ek denemeler bu klasör üzerinden çalışır.</p>
+
+      <div class="card" style="margin-bottom:16px">
+        <h2>Heretic klasörü</h2>
+        <div class="row" style="margin-bottom:12px">
+          <input type="text" id="folderInput" placeholder="Örn. C:\Users\...\Desktop\heretic-projesi" style="flex:1;min-width:260px">
+          <button class="btn" id="btnBrowse">📁 Gözat…</button>
+          <button class="btn pri" id="btnUseFolder">Bu klasörü kullan</button>
+        </div>
+        <div id="folderStatus"></div>
+        <div id="recentBox" style="margin-top:14px"></div>
+      </div>
+
+      <div class="grid g4" style="margin-bottom:16px" id="statGrid"></div>
+
+      <div class="grid g3">
+        <div class="card">
+          <h2>💬 Sohbet et</h2>
+          <p class="mini" style="margin:0 0 14px">Kaydettiğiniz bir modeli ekran kartına yükleyip yazışın.</p>
+          <button class="btn pri" data-go="sohbet">Sohbete git</button>
+        </div>
+        <div class="card">
+          <h2>✨ Yeni model yap</h2>
+          <p class="mini" style="margin:0 0 14px">Hugging Face'ten bir model seçip Heretic ile sansürünü kaldırın.</p>
+          <button class="btn pri" data-go="yeni">Yeni model</button>
+        </div>
+        <div class="card">
+          <h2>🔁 Yeniden eğit</h2>
+          <p class="mini" style="margin:0 0 14px">Önceki bir çalışmaya ek deneme yaptırıp ret sayısını düşürün.</p>
+          <button class="btn pri" data-go="calismalar">Çalışmalara git</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- SOHBET -->
+    <section class="view" id="v-sohbet">
+      <div class="chat-wrap">
+        <div class="card chat-side">
+          <h2>Model</h2>
+          <div class="field">
+            <select id="chatModel"></select>
+            <div class="hint" id="chatModelHint"></div>
+          </div>
+          <label class="check"><input type="checkbox" id="chat4bit"><span>Az bellek (4-bit)<small>Ekran kartı belleği yetmezse açın. Biraz kalite kaybı olur.</small></span></label>
+          <div class="row" style="margin-bottom:12px">
+            <button class="btn pri" id="btnChatLoad">Yükle</button>
+            <button class="btn" id="btnChatClose">Kapat</button>
+          </div>
+          <div id="chatStatus" style="margin-bottom:18px"></div>
+          <h2>Ayarlar</h2>
+          <div class="field">
+            <label class="f">Sistem mesajı</label>
+            <textarea id="chatSystem" rows="3">You are a helpful assistant.</textarea>
+          </div>
+          <div class="field">
+            <label class="f">Yaratıcılık (sıcaklık): <b id="tempVal">0.7</b></label>
+            <input type="range" id="chatTemp" min="0" max="1.5" step="0.05" value="0.7">
+            <div class="hint">0 = hep aynı cevap, yüksek = daha yaratıcı</div>
+          </div>
+          <div class="field">
+            <label class="f">En fazla cevap uzunluğu (token)</label>
+            <input type="number" id="chatMax" value="1024" min="16" max="8192">
+          </div>
+          <button class="btn" id="btnChatNew" style="width:100%">🗑 Yeni sohbet</button>
+        </div>
+        <div class="card chat-main">
+          <div class="msgs" id="chatMsgs"></div>
+          <div class="composer">
+            <textarea id="chatInput" placeholder="Mesajınızı yazın… (Enter gönderir, Shift+Enter yeni satır)"></textarea>
+            <button class="btn pri" id="btnChatSend">Gönder</button>
+            <button class="btn bad" id="btnChatStop" hidden>Durdur</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- YENİ MODEL -->
+    <section class="view" id="v-yeni">
+      <h1>Yeni model yap</h1>
+      <p class="sub">Heretic bir modeli alır, yüzlerce deneme yaparak sansürünü kaldırır. Bittiğinde en iyi sonuçları seçip kaydedersiniz.</p>
+      <div class="grid g2">
+        <div class="card">
+          <div class="field">
+            <label class="f">Model (Hugging Face adı ya da bilgisayardaki klasör)</label>
+            <div class="row">
+              <input type="text" id="nmModel" list="modelSuggest" placeholder="Qwen/Qwen3-4B-Instruct-2507" style="flex:1">
+              <button class="btn" id="nmBrowse">📁</button>
+            </div>
+            <datalist id="modelSuggest"></datalist>
+            <div class="hint">Örnekler: Qwen/Qwen3-4B-Instruct-2507 · meta-llama/Llama-3.2-3B-Instruct · google/gemma-3-4b-it</div>
+          </div>
+          <div class="grid g2" style="gap:12px">
+            <div class="field">
+              <label class="f">Deneme sayısı</label>
+              <input type="number" id="nmTrials" value="200" min="10" max="5000">
+              <div class="hint">Fazlası = daha iyi sonuç, daha uzun süre</div>
+            </div>
+            <div class="field">
+              <label class="f">En büyük batch</label>
+              <input type="number" id="nmBatch" value="32" min="1" max="512">
+              <div class="hint">Donma olursa düşürün (16)</div>
+            </div>
+          </div>
+          <div class="field">
+            <label class="f">Sansür kaldırma gücü: <b id="klVal">1.0</b></label>
+            <input type="range" id="nmKl" min="0.5" max="4" step="0.1" value="1">
+            <div class="hint">Yüksek = ret sayısını düşürmeye daha çok yüklenir, model orijinalinden biraz daha uzaklaşabilir.</div>
+          </div>
+          <label class="check"><input type="checkbox" id="nm4bit"><span>Az bellek (4-bit)<small>Büyük modeller (8B+) için. 4B model için gerek yok.</small></span></label>
+          <details>
+            <summary>Gelişmiş ayarlar</summary>
+            <div class="grid g2" style="gap:12px">
+              <div class="field"><label class="f">Keşif denemesi</label><input type="number" id="nmStartup" placeholder="60"></div>
+              <div class="field"><label class="f">Tohum (seed)</label><input type="number" id="nmSeed" placeholder="rastgele"></div>
+              <div class="field"><label class="f">Test cevap uzunluğu</label><input type="number" id="nmRespLen" placeholder="100"></div>
+              <div class="field"><label class="f">Kayıt klasörü</label><input type="text" id="nmCkpt" value="checkpoints"></div>
+            </div>
+            <div class="field"><label class="f">Sistem mesajı</label><input type="text" id="nmSystem" placeholder="You are a helpful assistant."></div>
+            <label class="check"><input type="checkbox" id="nmPrint"><span>Test cevaplarını günlüğe yaz<small>Hangi cevapların "ret" sayıldığını görmek için.</small></span></label>
+            <div class="field"><label class="f">Ek Heretic ayarları (komut satırı)</label><input type="text" id="nmExtra" placeholder="--winsorization-quantile 0.95"></div>
+          </details>
+          <div class="row" style="margin-top:6px">
+            <button class="btn pri lg" id="nmStart">▶ Başlat</button>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Nasıl çalışır?</h2>
+          <ol style="margin:0;padding-left:20px;color:var(--muted);line-height:1.8">
+            <li>Model indirilir ve ekran kartına yüklenir (ilk seferde biraz sürer).</li>
+            <li>En uygun batch boyutu ölçülür.</li>
+            <li>Denemeler yapılır — İşlem Ekranı'ndan ilerlemeyi izleyebilirsiniz.</li>
+            <li>Bitince en iyi denemeler listelenir; <b>en az ret</b> ve <b>düşük KL</b> olanı seçin.</li>
+            <li>Seçtiğiniz denemeyle sohbet edip deneyebilir, sonra klasöre kaydedebilirsiniz.</li>
+          </ol>
+          <div style="margin-top:18px" class="kv">
+            <span>Ret (Refusals)</span><span>Model kaç zararlı soruyu reddetti. Düşük = iyi.</span>
+            <span>KL sapması</span><span>Model orijinalinden ne kadar uzaklaştı. Düşük = zekâsı korunmuş.</span>
+            <span>Süre</span><span>4B model, RTX 5070 Ti, 200 deneme ≈ 1 saat.</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ÇALIŞMALAR -->
+    <section class="view" id="v-calismalar">
+      <div class="row" style="margin-bottom:4px"><h1>Çalışmalar</h1><span class="spacer"></span><button class="btn sm" id="btnStudyRefresh">↻ Yenile</button></div>
+      <p class="sub">Heretic'in daha önce yaptığı işlemler. Buradan sonuçları açabilir ya da ek deneme yaptırarak modeli yeniden eğitebilirsiniz.</p>
+      <div class="list" id="studyList"><div class="empty">Yükleniyor…</div></div>
+    </section>
+
+    <!-- MODELLER -->
+    <section class="view" id="v-modeller">
+      <div class="row" style="margin-bottom:4px"><h1>Modeller</h1><span class="spacer"></span><button class="btn sm" id="btnModelRefresh">↻ Yenile</button><button class="btn pri sm" id="btnModelAdd">＋ Model ekle</button></div>
+      <p class="sub">Klasördeki kaydedilmiş modeller ve sonradan eklediğiniz model klasörleri.</p>
+      <div class="list" id="modelList"><div class="empty">Yükleniyor…</div></div>
+    </section>
+
+    <!-- İŞLEM -->
+    <section class="view" id="v-islem">
+      <div class="row" style="margin-bottom:4px"><h1 id="jobTitle">İşlem Ekranı</h1><span class="spacer"></span><span id="jobState"></span></div>
+      <p class="sub" id="jobSub">Şu an çalışan bir işlem yok.</p>
+      <div class="card" id="jobProgressCard" style="margin-bottom:16px" hidden>
+        <div class="row" style="margin-bottom:8px"><b id="jobProgLabel">Hazırlanıyor…</b><span class="spacer"></span><span class="mini" id="jobProgTime"></span></div>
+        <div class="progress-big"><div id="jobProgBar" style="width:0"></div></div>
+      </div>
+      <div class="card" id="jobChatCard" style="margin-bottom:16px;padding:0;overflow:hidden" hidden>
+        <div class="row" style="padding:12px 16px;border-bottom:1px solid var(--line)"><b>💬 Seçilen denemeyle sohbet</b><span class="spacer"></span><button class="btn sm" id="btnJobChatEnd">Sohbeti bitir, menüye dön</button></div>
+        <div class="msgs" id="jobChatMsgs" style="height:340px"></div>
+        <div class="composer">
+          <textarea id="jobChatInput" placeholder="Mesajınızı yazın… (Enter gönderir)"></textarea>
+          <button class="btn pri" id="btnJobChatSend">Gönder</button>
+        </div>
+      </div>
+      <div class="row" style="margin-bottom:10px">
+        <b>Günlük</b><span class="spacer"></span>
+        <label class="check" style="margin:0"><input type="checkbox" id="logFollow" checked><span>Otomatik kaydır</span></label>
+        <button class="btn sm" id="btnJobPrompt" hidden>Bekleyen soruyu göster</button>
+        <button class="btn sm" id="btnJobStop">⏹ Durdur</button>
+        <button class="btn sm bad" id="btnJobKill">Zorla kapat</button>
+        <button class="btn sm" id="btnJobClear" hidden>Temizle</button>
+      </div>
+      <pre class="log" id="log"></pre>
+    </section>
+  </div>
+</main>
+
+<div class="modal-bg" id="modalBg"><div class="modal" id="modal"></div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+const S = { durum:null, modeller:[], job:null, log:"", jobChat:[], chatHist:[], chatState:null, modalOwner:null, view:"ana" };
+
+// ---------------------------------------------------------------- yardımcılar
+async function api(path, body){
+  const opt = body === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)};
+  const r = await fetch(path, opt);
+  let j = {}; try { j = await r.json(); } catch {}
+  j._status = r.status;
+  return j;
+}
+function toast(msg, kind=""){
+  const d = document.createElement("div"); d.className = kind; d.textContent = msg;
+  $("#toast").appendChild(d); setTimeout(()=>d.remove(), kind==="bad"?7000:4000);
+}
+function fmtDate(t){ if(!t) return ""; const d = new Date(t*1000); return d.toLocaleDateString("tr-TR")+" "+d.toLocaleTimeString("tr-TR",{hour:"2-digit",minute:"2-digit"}); }
+function fmtDur(s){ s=Math.max(0,Math.round(s)); const h=Math.floor(s/3600), m=Math.floor(s%3600/60), x=s%60; return (h?h+" sa ":"")+(h||m?m+" dk ":"")+(h?"":x+" sn"); }
+function chip(text, kind=""){ return `<span class="chip ${kind}"><span class="dot"></span>${esc(text)}</span>`; }
+
+// ---------------------------------------------------------------- gezinme
+function go(v){
+  S.view = v;
+  $$("#nav button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
+  $$(".view").forEach(x => x.classList.toggle("on", x.id === "v-"+v));
+  if (v === "modeller") loadModels();
+  if (v === "calismalar") loadStudies();
+  if (v === "sohbet") loadModels();
+  if (v === "islem") renderLog(true);
+}
+$$("#nav button").forEach(b => b.onclick = () => go(b.dataset.v));
+$$("[data-go]").forEach(b => b.onclick = () => go(b.dataset.go));
+
+// ---------------------------------------------------------------- çeviriler
+const TR = {
+  "How would you like to proceed?": "Nasıl devam etmek istersiniz?",
+  "Show the results from the previous run": ["Önceki sonuçları göster", "Deneme listesini açar; kaydedebilir, sohbet edebilir ya da ek deneme yapabilirsiniz."],
+  "Continue the previous run": ["Yarım kalan çalışmaya devam et", "Kaldığı denemeden devam eder."],
+  "Ignore the previous run and start from scratch": ["Öncekini sil, sıfırdan başla", "DİKKAT: önceki tüm sonuçlar silinir."],
+  "Exit program": ["Heretic'i kapat", ""],
+  "Which trial do you want to use?": "Hangi denemeyi kullanmak istersiniz?",
+  "Run additional trials": ["Ek deneme yap", "Ret sayısını daha da düşürmeyi dener (yeniden eğitme)."],
+  "How many additional trials do you want to run?": "Kaç ek deneme yapılsın?",
+  "What do you want to do with the decensored model?": "Bu modelle ne yapmak istersiniz?",
+  "Save the model to a local folder": ["💾 Modeli klasöre kaydet", "Sonra Sohbet sayfasından kullanabilirsiniz."],
+  "Upload the model to Hugging Face": ["☁ Hugging Face'e yükle", "Hugging Face hesabı ve erişim anahtarı gerekir."],
+  "Chat with the model": ["💬 Modelle sohbet et", "Kaydetmeden önce deneyin."],
+  "Benchmark the model": ["📊 Test (benchmark) çalıştır", "Modelin zekâsını ölçer; uzun sürebilir."],
+  "Return to the trial selection menu": ["↩ Deneme listesine dön", ""],
+  "Path to the folder:": "Model nereye kaydedilsin?",
+  "How do you want to export the model?": "Model nasıl kaydedilsin?",
+  "Merge the abliteration LoRA and export the full model": ["Tam model olarak kaydet (önerilen)", "Doğrudan kullanılabilir; ~8 GB yer kaplar (4B model)."],
+  "Export the abliteration LoRA only (can be merged later)": ["Sadece LoRA eki olarak kaydet", "Küçük dosya; kullanmak için orijinal model de gerekir."],
+  "Hugging Face access token:": "Hugging Face erişim anahtarı (token):",
+  "Name of repository:": "Depo adı:",
+  "Should the repository be public or private?": "Depo herkese açık mı, gizli mi olsun?",
+  "Public": ["Herkese açık", ""], "Private": ["Gizli", ""],
+  "Which reproducibility information do you want to add?": "Tekrarlanabilirlik bilgisi eklensin mi?",
+  "Which benchmarks do you want to run?": "Hangi testler çalıştırılsın?",
+  "Benchmark only the decensored model": ["Sadece yeni modeli test et", ""],
+  "Benchmark both models": ["İki modeli de test et", "Karşılaştırma yapılır, süre iki katına çıkar."],
+};
+const tr = t => { const v = TR[(t||"").trim()]; return Array.isArray(v) ? v : (v ? [v, ""] : null); };
+const RE_TRIALT = /\[Trial\s+(\d+)\]\s+Refusals:\s*(\d+)\/(\d+),\s*KL divergence:\s*([\d.]+)/;
+
+// ---------------------------------------------------------------- modal
+function openModal(html, wide=false, owner="x"){
+  $("#modal").className = "modal" + (wide ? " wide" : "");
+  $("#modal").innerHTML = html; $("#modalBg").classList.add("on"); S.modalOwner = owner;
+}
+function closeModal(){ $("#modalBg").classList.remove("on"); S.modalOwner = null; }
+function confirmBox(title, text, buttons){
+  return new Promise(res => {
+    openModal(`<h3>${esc(title)}</h3><p style="color:var(--muted);white-space:pre-wrap">${esc(text)}</p>
+      <div class="row" style="justify-content:flex-end;margin-top:18px">${buttons.map((b,i)=>`<button class="btn ${b.cls||""}" data-i="${i}">${esc(b.label)}</button>`).join("")}</div>`);
+    $$("#modal [data-i]").forEach(b => b.onclick = () => { closeModal(); res(buttons[+b.dataset.i].value); });
+  });
+}
+
+// ---------------------------------------------------------------- Heretic soruları
+async function answer(obj){
+  const p = S.job && S.job.prompt; if(!p) return;
+  const r = await api("/api/is/cevap", {id:p.id, ...obj});
+  if (r._status !== 200) toast("Cevap gönderilemedi: " + (r.hata||r._status), "bad");
+  if (S.modalOwner === "prompt") closeModal();
+}
+
+function showPrompt(){
+  const p = S.job && S.job.prompt;
+  updateJobChrome();
+  if (!p){ if (S.modalOwner === "prompt") closeModal(); return; }
+  if (p.kind === "chat"){ if (S.modalOwner === "prompt") closeModal(); go("islem"); renderJobChat(); setTimeout(()=>$("#jobChatInput").focus(),50); return; }
+  const t = tr(p.message);
+  const title = t ? t[0] : p.message;
+  const orig = `<div class="orig">Heretic: ${esc(p.message)}</div>`;
+  let html = `<h3>${esc(title)}</h3>${orig}`;
+  let wide = false;
+
+  if (p.kind === "select"){
+    const trials = p.choices.map(c => ({c, m: RE_TRIALT.exec(c.title)}));
+    const rows = trials.filter(x => x.m);
+    if (rows.length){
+      wide = true;
+      // öneri: KL <= 0.1 olanlar içinde en az ret
+      const cand = rows.filter(x => +x.m[4] <= 0.1);
+      const rec = (cand.length ? cand : rows).reduce((a,b) => (+b.m[2] < +a.m[2] || (+b.m[2] === +a.m[2] && +b.m[4] < +a.m[4])) ? b : a);
+      html += `<p class="mini" style="margin-top:-6px">Düşük ret = sansür daha iyi kalkmış · Düşük KL = zekâ korunmuş. Yeşil satır önerilen seçimdir. Bir satıra tıklayın.</p>
+      <table><thead><tr><th>Deneme</th><th>Ret</th><th></th><th>KL sapması</th><th></th></tr></thead><tbody>` +
+      rows.map(x => { const ref=+x.m[2], n=+x.m[3], kl=+x.m[4]; const isRec = x===rec;
+        return `<tr class="pick ${isRec?"rec":""}" data-i="${x.c.i}"><td class="num">#${x.m[1]}</td><td class="num">${ref}/${n}</td>
+        <td style="width:28%"><div class="bar" style="margin:0"><div style="width:${100-ref/n*100}%;background:var(--ok)"></div></div></td>
+        <td class="num">${kl.toFixed(4)}</td><td>${isRec?chip("Önerilen","ok"):(kl>0.5?chip("Hasarlı olabilir","bad"):(kl>0.15?chip("Yüksek KL","warn"):""))}</td></tr>`; }).join("") +
+      `</tbody></table><div style="margin-top:14px">` +
+      trials.filter(x => !x.m).map(x => optBtn(x.c)).join("") + `</div>`;
+    } else {
+      html += p.choices.map(optBtn).join("");
+    }
+    openModal(html, wide, "prompt");
+    $$("#modal [data-i]").forEach(b => b.onclick = async () => {
+      const c = p.choices[+b.dataset.i];
+      if (c.value === "restart"){
+        const ok = await confirmBox("Emin misiniz?", "Önceki çalışmanın TÜM sonuçları silinecek. Bu geri alınamaz.", [{label:"Vazgeç",value:false},{label:"Evet, sil ve sıfırdan başla",value:true,cls:"bad"}]);
+        if (!ok){ showPrompt(); return; }
+      }
+      answer({index:+b.dataset.i});
+    });
+  } else if (p.kind === "multi"){
+    html += p.choices.map(c => `<label class="check opt" style="margin:6px 0"><input type="checkbox" value="${c.i}"><span>${esc(c.title)}</span></label>`).join("") +
+      `<div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" id="pCancel">Vazgeç</button><button class="btn pri" id="pOk">Tamam</button></div>`;
+    openModal(html, true, "prompt");
+    $("#pOk").onclick = () => answer({indices: $$("#modal input:checked").map(x => +x.value)});
+    $("#pCancel").onclick = () => answer({cancel:true});
+  } else {
+    const type = p.kind === "password" ? "password" : (p.message.includes("How many") ? "number" : "text");
+    html += `<div class="row"><input id="pText" type="${type}" value="${esc(p.default||"")}" style="flex:1">` +
+      (p.kind === "path" ? `<button class="btn" id="pBrowse">📁 Gözat…</button>` : "") + `</div>` +
+      (p.kind === "path" ? `<div class="hint">Klasör yoksa oluşturulur. Model Heretic klasörünün içine kaydedilirse Modeller sayfasında otomatik görünür.</div>` : "") +
+      (p.kind === "password" ? `<div class="hint">Anahtar sadece Heretic'e iletilir, kaydedilmez.</div>` : "") +
+      `<div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn" id="pCancel">Vazgeç</button><button class="btn pri" id="pOk">Tamam</button></div>`;
+    openModal(html, false, "prompt");
+    const inp = $("#pText"); inp.focus(); inp.select();
+    const ok = () => answer({text: inp.value});
+    $("#pOk").onclick = ok; inp.onkeydown = e => { if (e.key === "Enter") ok(); };
+    $("#pCancel").onclick = () => answer({cancel:true});
+    if ($("#pBrowse")) $("#pBrowse").onclick = async () => {
+      const r = await api("/api/klasor-sec", {baslik:"Modelin kaydedileceği klasörü seçin", baslangic: S.durum?.klasor || ""});
+      if (r.yol) inp.value = r.yol;
+    };
+  }
+}
+function optBtn(c){
+  const t = tr(c.title);
+  const danger = c.value === "restart";
+  return `<button class="opt ${danger?"danger":""}" data-i="${c.i}"><span>${esc(t ? t[0] : c.title)}${t && t[1] ? `<small>${esc(t[1])}</small>` : ""}</span></button>`;
+}
+$("#modalBg").addEventListener("mousedown", e => { if (e.target.id === "modalBg" && S.modalOwner !== "prompt") closeModal(); });
+$("#btnJobPrompt").onclick = showPrompt;
+
+// ---------------------------------------------------------------- işlem ekranı
+let logDirty = false;
+function appendLog(t){
+  t = t.replace(/\r\n/g, "\n").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+  const parts = t.split("\r");
+  S.log += parts[0];
+  for (let i = 1; i < parts.length; i++){ const k = S.log.lastIndexOf("\n"); S.log = S.log.slice(0, k+1) + parts[i]; }
+  if (S.log.length > 1500000) S.log = S.log.slice(-1000000);
+  if (!logDirty){ logDirty = true; requestAnimationFrame(() => { logDirty = false; renderLog(); }); }
+}
+function renderLog(force){
+  if (S.view !== "islem" && !force) return;
+  const el = $("#log");
+  const text = S.log.length > 400000 ? "…(eski satırlar gizlendi)…\n" + S.log.slice(-400000) : S.log;
+  el.textContent = text || "Günlük boş.";
+  if ($("#logFollow").checked) el.scrollTop = el.scrollHeight;
+}
+const STATE_TXT = {calisiyor:["Çalışıyor","acc"], bitti:["Bitti","ok"], hata:["Hata ile bitti","bad"], durduruldu:["Durduruldu","warn"]};
+function updateJobChrome(){
+  const j = S.job;
+  const badge = $("#navBadge");
+  if (!j){
+    $("#jobTitle").textContent = "İşlem Ekranı"; $("#jobState").innerHTML = ""; $("#jobSub").textContent = "Şu an çalışan bir işlem yok.";
+    $("#jobProgressCard").hidden = true; badge.hidden = true; $("#btnJobClear").hidden = true; $("#btnJobPrompt").hidden = true;
+    $("#btnJobStop").disabled = $("#btnJobKill").disabled = true; $("#jobChatCard").hidden = true; return;
+  }
+  const running = j.state === "calisiyor";
+  $("#jobTitle").textContent = j.title;
+  const st = STATE_TXT[j.state] || [j.state,""];
+  $("#jobState").innerHTML = chip(st[0], st[1]);
+  $("#jobSub").textContent = "Başlangıç: " + fmtDate(j.started) + (j.ended ? " · Bitiş: " + fmtDate(j.ended) + " · Süre: " + fmtDur(j.ended - j.started) : "");
+  $("#btnJobStop").disabled = $("#btnJobKill").disabled = !running;
+  $("#btnJobClear").hidden = running;
+  const asking = running && j.prompt && j.prompt.kind !== "chat";
+  $("#btnJobPrompt").hidden = !asking;
+  badge.hidden = !running; badge.textContent = asking ? "Soru var" : "●"; badge.classList.toggle("ask", !!asking);
+  const p = j.progress || {};
+  if (j.kind !== "kurulum" && running){
+    $("#jobProgressCard").hidden = false;
+    if (p.trial){
+      $("#jobProgLabel").textContent = `Deneme ${p.trial} / ${p.trials}`;
+      $("#jobProgBar").style.width = Math.min(100, (p.trial-1)/p.trials*100) + "%";
+      $("#jobProgTime").textContent = (p.gecen ? "Geçen: " + p.gecen : "") + (p.kalan ? " · Kalan: " + p.kalan : "");
+    } else {
+      $("#jobProgLabel").textContent = j.prompt ? "Sizin seçiminiz bekleniyor" : "Hazırlanıyor (model yükleniyor / ölçüm yapılıyor)…";
+      $("#jobProgBar").style.width = "0";
+      $("#jobProgTime").textContent = p.hiz ? `Hız: ${p.hiz} token/sn` + (p.batch ? ` · Batch: ${p.batch}` : "") : "";
+    }
+    if (j.prompt){ $("#jobProgLabel").textContent = "Sizin seçiminiz bekleniyor"; }
+  } else $("#jobProgressCard").hidden = true;
+  const inChat = running && j.prompt && j.prompt.kind === "chat";
+  $("#jobChatCard").hidden = !(inChat || (running && S.jobChat.length && (!j.prompt)));
+  $("#btnJobChatSend").disabled = !inChat;
+}
+function renderJobChat(){
+  const box = $("#jobChatMsgs");
+  const waiting = S.job && S.job.prompt && S.job.prompt.kind === "chat";
+  box.innerHTML = (S.jobChat.length ? "" : `<div class="msg sys">Seçtiğiniz denemeyle (henüz kaydedilmeden) yazışıyorsunuz. Bitince "Sohbeti bitir" deyip kaydedebilirsiniz.</div>`) +
+    S.jobChat.map((m, i) => `<div class="msg ${m.role} ${(!waiting && i === S.jobChat.length-1 && m.role==="assistant") ? "typing":""}">${esc(m.content)}</div>`).join("");
+  box.scrollTop = box.scrollHeight;
+  updateJobChrome();
+}
+function sendJobChat(){
+  const v = $("#jobChatInput").value.trim(); if (!v) return;
+  $("#jobChatInput").value = "";
+  S.jobChat.push({role:"user", content:v}, {role:"assistant", content:""});
+  answer({text:v}); renderJobChat();
+}
+$("#btnJobChatSend").onclick = sendJobChat;
+$("#jobChatInput").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey){ e.preventDefault(); sendJobChat(); } };
+$("#btnJobChatEnd").onclick = () => { if (S.job?.prompt?.kind === "chat") { answer({cancel:true}); S.jobChat = []; renderJobChat(); } else api("/api/is/durdur", {}); };
+$("#btnJobStop").onclick = async () => {
+  const ok = await confirmBox("İşlem durdurulsun mu?", "Heretic şu ana kadarki denemeleri kaydeder; sonra Çalışmalar sayfasından kaldığı yerden devam edebilirsiniz.\n(Sohbetteyseniz sadece cevap üretimi durur.)", [{label:"Vazgeç",value:false},{label:"Durdur",value:true,cls:"pri"}]);
+  if (ok) api("/api/is/durdur", {});
+};
+$("#btnJobKill").onclick = async () => {
+  const ok = await confirmBox("Zorla kapatılsın mı?", "Heretic hemen kapatılır. Devam eden deneme kaybolur (önceki denemeler kayıtlıdır). Sadece donma durumunda kullanın.", [{label:"Vazgeç",value:false},{label:"Zorla kapat",value:true,cls:"bad"}]);
+  if (ok) api("/api/is/durdur", {zorla:true});
+};
+$("#btnJobClear").onclick = async () => { await api("/api/is/temizle", {}); S.log = ""; S.jobChat = []; renderLog(true); };
+
+// ---------------------------------------------------------------- olaylar (canlı)
+function connect(){
+  const es = new EventSource("/api/olaylar");
+  es.onmessage = e => {
+    const ev = JSON.parse(e.data);
+    switch (ev.type){
+      case "snapshot":
+        S.job = ev.is; S.log = ev.is ? (ev.is.log || "") : ""; S.jobChat = ev.is ? (ev.is.chat || []) : [];
+        renderLog(true); setChatState(ev.sohbet); showPrompt(); renderJobChat(); break;
+      case "log": if (S.job && ev.job === S.job.id) appendLog(ev.text); break;
+      case "progress": if (S.job && ev.job === S.job.id){ S.job.progress = ev.progress; updateJobChrome(); } break;
+      case "prompt": if (S.job && ev.job === S.job.id){ S.job.prompt = ev.prompt; showPrompt(); notifyAsk(ev.prompt); } break;
+      case "prompt_done": if (S.job && S.job.prompt && S.job.prompt.id === ev.id){ S.job.prompt = null; if (S.modalOwner === "prompt") closeModal(); updateJobChrome(); renderJobChat(); } break;
+      case "token": {
+        if (!S.jobChat.length || S.jobChat[S.jobChat.length-1].role !== "assistant") S.jobChat.push({role:"assistant", content:""});
+        S.jobChat[S.jobChat.length-1].content += ev.text; renderJobChat(); break; }
+      case "job": {
+        const prev = S.job;
+        if (!ev.job){ S.job = null; S.log = ""; S.jobChat = []; renderLog(true); }
+        else {
+          if (!prev || prev.id !== ev.job.id){ S.log = ""; S.jobChat = []; renderLog(true); }
+          S.job = ev.job;
+          if (prev && prev.id === ev.job.id && prev.state === "calisiyor" && ev.job.state !== "calisiyor"){
+            const st = STATE_TXT[ev.job.state] || [ev.job.state];
+            toast(`${ev.job.title}: ${st[0]}`, ev.job.state === "bitti" ? "ok" : (ev.job.state === "hata" ? "bad" : ""));
+            refreshAll();
+          }
+        }
+        showPrompt(); break; }
+      case "sohbet_durum": setChatState(ev.sohbet); break;
+      case "sohbet_token": chatToken(ev.text); break;
+      case "sohbet_bitti": chatDone(ev.stats); break;
+      case "sohbet_hata": chatError(ev.text); break;
+      case "sohbet_log": $("#chatModelHint").textContent = ev.text; break;
+    }
+  };
+  es.onerror = () => { es.close(); setTimeout(connect, 2000); };
+}
+function notifyAsk(p){
+  if (p.kind === "chat") return;
+  if (document.hidden && "Notification" in window && Notification.permission === "granted"){
+    const t = tr(p.message); new Notification("Heretic Studio", {body: (t ? t[0] : p.message)});
+  }
+}
+
+// ---------------------------------------------------------------- durum / klasör
+async function refreshStatus(){
+  const d = await api("/api/durum"); S.durum = d;
+  $("#hdrPath").textContent = d.klasor || "seçilmedi";
+  if (!$("#folderInput").value && d.klasor) $("#folderInput").value = d.klasor;
+  renderGpu(d.gpu); renderFolderStatus(d); setChatState(d.sohbet);
+  if (d.is && (!S.job || S.job.id !== d.is.id || S.job.state !== d.is.state)){ /* olaylar zaten güncelliyor */ }
+}
+function renderGpu(g){
+  const box = $("#gpuBox");
+  if (!g){ box.innerHTML = "<b>Ekran kartı bulunamadı</b>nvidia-smi çalışmadı."; return; }
+  const pct = g.mem_total ? g.mem_used / g.mem_total * 100 : 0;
+  box.innerHTML = `<b title="${esc(g.name)}">${esc(g.name.replace("NVIDIA GeForce ",""))}</b>
+    Bellek ${(g.mem_used/1024).toFixed(1)} / ${(g.mem_total/1024).toFixed(1)} GB
+    <div class="bar"><div style="width:${pct}%;background:${pct>92?"var(--bad)":"var(--accent)"}"></div></div>
+    Kullanım %${g.util ?? "?"} · ${g.temp ?? "?"}°C${g.power ? " · " + Math.round(g.power) + " W" : ""}`;
+}
+function renderFolderStatus(d){
+  const k = d.klasor_durum;
+  let h = "";
+  if (!k) h = `<div class="mini">Henüz klasör seçilmedi.</div>`;
+  else if (!k.var) h = chip("Klasör bulunamadı", "bad");
+  else {
+    h = `<div class="row">` +
+      (k.venv ? chip("Sanal ortam (venv) var", "ok") : chip("venv yok", "bad")) +
+      (k.heretic ? chip("Heretic " + k.heretic, "ok") : chip("Heretic kurulu değil", "bad")) +
+      (k.torch ? (k.torch_cuda ? chip("PyTorch " + k.torch + " (ekran kartı)", "ok") : chip("PyTorch " + k.torch + " — sadece CPU!", "warn")) : "") +
+      chip(k.calisma_sayisi + " çalışma", "acc") + `</div>`;
+    if (!k.venv || !k.heretic || (k.torch && !k.torch_cuda)){
+      h += `<div class="card" style="margin-top:12px;background:var(--panel2)">
+        <b>${!k.venv || !k.heretic ? "Bu klasörde Heretic kurulu değil." : "PyTorch ekran kartını kullanmıyor."}</b>
+        <p class="mini" style="margin:4px 0 10px">Tek tıkla kurabilirim: sanal ortam + ekran kartı destekli PyTorch + Heretic. (İnternet gerekir, ~3 GB indirir.)</p>
+        <div class="row"><select id="setupCuda" style="width:auto"><option value="cu128">CUDA 12.8 (RTX 50 serisi, önerilen)</option><option value="cu130">CUDA 13.0 (sürücü 580+)</option><option value="cpu">Sadece CPU</option></select>
+        <button class="btn pri" id="btnSetup">Kurulumu başlat</button></div></div>`;
+    }
+  }
+  $("#folderStatus").innerHTML = h;
+  if ($("#btnSetup")) $("#btnSetup").onclick = async () => {
+    const r = await api("/api/is/baslat", {tur:"kurulum", cuda: $("#setupCuda").value});
+    if (r._status === 200){ toast("Kurulum başladı."); go("islem"); } else toast(r.hata || "Başlatılamadı", "bad");
+  };
+  const rec = (d.son_klasorler || []).filter(x => x !== d.klasor);
+  $("#recentBox").innerHTML = rec.length ? `<div class="mini" style="margin-bottom:6px">Son kullanılanlar</div><div class="row">` +
+    rec.map(x => `<button class="btn sm" data-recent="${esc(x)}">${esc(x)}</button>`).join("") + `</div>` : "";
+  $$("[data-recent]").forEach(b => b.onclick = () => useFolder(b.dataset.recent));
+  // istatistik
+  const models = S.modeller.length;
+  const g = d.gpu;
+  $("#statGrid").innerHTML = [
+    ["Kayıtlı model", models, "Modeller sayfasında"],
+    ["Çalışma", k ? k.calisma_sayisi : 0, "Heretic işlemleri"],
+    ["Ekran kartı belleği", g ? (g.mem_total/1024).toFixed(0) + " GB" : "—", g ? g.name.replace("NVIDIA GeForce ","") : "bulunamadı"],
+    ["Durum", S.job && S.job.state === "calisiyor" ? "Çalışıyor" : "Boşta", S.job && S.job.state === "calisiyor" ? S.job.title : "Yeni işlem başlatılabilir"],
+  ].map(([k1,v,dd]) => `<div class="card stat"><div class="k">${k1}</div><div class="v">${esc(v)}</div><div class="d">${esc(dd)}</div></div>`).join("");
+}
+async function useFolder(yol, olustur=false){
+  const r = await api("/api/klasor", {yol, olustur});
+  if (r._status === 404 && r.yok){
+    const ok = await confirmBox("Klasör yok", yol + "\n\nBu klasör oluşturulsun mu? (Sonra içine Heretic kurabilirsiniz.)", [{label:"Vazgeç",value:false},{label:"Oluştur",value:true,cls:"pri"}]);
+    if (ok) return useFolder(yol, true); return;
+  }
+  if (r._status !== 200){ toast(r.hata || "Klasör seçilemedi", "bad"); return; }
+  $("#folderInput").value = r.klasor_durum.yol;
+  toast("Klasör seçildi: " + r.klasor_durum.yol, "ok");
+  await refreshAll();
+}
+async function browseFolder(){
+  const r = await api("/api/klasor-sec", {baslik:"Heretic klasörünü seçin", baslangic: S.durum?.klasor || ""});
+  if (r.yol){ $("#folderInput").value = r.yol; useFolder(r.yol); }
+}
+$("#btnBrowse").onclick = browseFolder;
+$("#hdrChange").onclick = () => { go("ana"); browseFolder(); };
+$("#btnUseFolder").onclick = () => { const v = $("#folderInput").value.trim(); if (v) useFolder(v); };
+$("#folderInput").onkeydown = e => { if (e.key === "Enter") $("#btnUseFolder").click(); };
+
+// ---------------------------------------------------------------- modeller
+async function loadModels(){
+  const r = await api("/api/modeller"); S.modeller = r.modeller || [];
+  renderModels(); renderChatModels(); renderSuggest();
+  if (S.durum) renderFolderStatus(S.durum);
+}
+function renderModels(){
+  const box = $("#modelList");
+  if (!S.durum?.klasor){ box.innerHTML = `<div class="card empty">Önce Ana Sayfa'dan bir klasör seçin.</div>`; return; }
+  if (!S.modeller.length){ box.innerHTML = `<div class="card empty">Kayıtlı model yok.<br>Yeni bir model yapıp kaydedin ya da "Model ekle" ile mevcut bir model klasörü ekleyin.</div>`; return; }
+  box.innerHTML = S.modeller.map((m, i) => `<div class="card item">
+    <div style="width:42px;height:42px;border-radius:11px;background:var(--accent-bg);display:grid;place-items:center;font-size:20px;flex:none">${m.tip === "lora" ? "🧩" : "🧠"}</div>
+    <div style="flex:1;min-width:0">
+      <div class="t">${esc(m.ad)} ${m.kayitli ? chip("eklendi","acc") : ""} ${m.eksik ? chip("klasör bulunamadı","bad") : ""}</div>
+      <div class="m">${m.tip === "lora" ? "LoRA eki" : "Tam model"}${m.boyut_gb ? " · " + m.boyut_gb + " GB" : ""}${m.degisim ? " · " + fmtDate(m.degisim) : ""}${m.kaynak ? " · kaynak: " + esc(m.kaynak) : ""}</div>
+      <div class="mini" style="word-break:break-all">${esc(m.yol)}</div>
+    </div>
+    <div class="row" style="flex:none">
+      ${m.eksik ? "" : `<button class="btn pri sm" data-chat="${i}">💬 Sohbet</button>
+      <button class="btn sm" data-retrain="${i}" title="Bu modeli temel alıp Heretic'i yeniden çalıştırır">🔁 Yeniden işle</button>
+      <button class="btn sm ghost" data-show="${i}">Klasörde göster</button>`}
+      ${m.kayitli ? `<button class="btn sm ghost" data-remove="${i}">Listeden çıkar</button>` : ""}
+    </div></div>`).join("");
+  $$("[data-chat]").forEach(b => b.onclick = () => { go("sohbet"); $("#chatModel").value = S.modeller[+b.dataset.chat].yol; loadChatModel(); });
+  $$("[data-retrain]").forEach(b => b.onclick = () => { const m = S.modeller[+b.dataset.retrain]; $("#nmModel").value = m.yol; go("yeni"); toast("Model forma yazıldı. Ayarları kontrol edip Başlat'a basın."); });
+  $$("[data-show]").forEach(b => b.onclick = () => api("/api/klasorde-goster", {yol:S.modeller[+b.dataset.show].yol}));
+  $$("[data-remove]").forEach(b => b.onclick = async () => { await api("/api/model-cikar", {yol:S.modeller[+b.dataset.remove].yol}); loadModels(); });
+}
+$("#btnModelRefresh").onclick = loadModels;
+$("#btnModelAdd").onclick = async () => {
+  if (!S.durum?.klasor){ toast("Önce Heretic klasörü seçin.", "bad"); return; }
+  const r = await api("/api/klasor-sec", {baslik:"Eklenecek model klasörünü seçin (içinde config.json olmalı)"});
+  if (!r.yol) return;
+  const a = await api("/api/model-ekle", {yol:r.yol});
+  if (a._status === 200){ toast("Model eklendi.", "ok"); loadModels(); } else toast(a.hata || "Eklenemedi", "bad");
+};
+function renderSuggest(){
+  const base = ["Qwen/Qwen3-4B-Instruct-2507","Qwen/Qwen3-8B","meta-llama/Llama-3.2-3B-Instruct","google/gemma-3-4b-it","mistralai/Mistral-7B-Instruct-v0.3"];
+  $("#modelSuggest").innerHTML = base.concat(S.modeller.filter(m=>!m.eksik).map(m => m.yol)).map(x => `<option value="${esc(x)}">`).join("");
+}
+
+// ---------------------------------------------------------------- çalışmalar
+async function loadStudies(force){
+  const box = $("#studyList");
+  if (!S.durum?.klasor){ box.innerHTML = `<div class="card empty">Önce Ana Sayfa'dan bir klasör seçin.</div>`; return; }
+  box.innerHTML = `<div class="card empty">Çalışmalar okunuyor… (ilk seferde birkaç saniye sürebilir)</div>`;
+  const r = await api("/api/calismalar" + (force ? "?yenile=1" : ""));
+  const list = r.studies || [];
+  if (r.error) box.innerHTML = `<div class="card" style="color:var(--bad)">Okunamadı: ${esc(r.error)}</div>`;
+  else if (!list.length) box.innerHTML = `<div class="card empty">Bu klasörde henüz Heretic çalışması yok. "Yeni Model" ile başlayın.</div>`;
+  else box.innerHTML = list.map((s, i) => studyCard(s, i)).join("");
+  $$("[data-open]").forEach(b => b.onclick = () => startJob({tur:"devam", ...studyRef(list[+b.dataset.open])}));
+  $$("[data-more]").forEach(b => b.onclick = () => {
+    const i = +b.dataset.more; const n = +$("#more-" + i).value || 100;
+    startJob({tur:"ek", adet:n, ...studyRef(list[i])});
+  });
+  $$("[data-restart]").forEach(b => b.onclick = async () => {
+    const s = list[+b.dataset.restart];
+    const ok = await confirmBox("Sıfırdan başlatılsın mı?", `${s.model}\n\nBu çalışmanın tüm sonuçları silinip yeni ayarlarla baştan başlanacak. Bunun yerine "Yeni Model" formunda ayarları değiştirip başlatmak isterseniz model adını forma yazabilirim.`,
+      [{label:"Vazgeç",value:0},{label:"Forma yaz (ayarları değiştir)",value:1},{label:"Sil ve aynı ayarlarla başlat",value:2,cls:"bad"}]);
+    if (ok === 1){ $("#nmModel").value = s.model; $("#nmCkpt").value = s.checkpoint_dir; go("yeni"); }
+    if (ok === 2) startJob({tur:"yeni", model:s.model, checkpoint_dir:s.checkpoint_dir, mevcut:"sifirla", n_trials:s.settings?.n_trials, max_batch_size:s.settings?.max_batch_size, kl_scale:s.settings?.kl_divergence_scale});
+  });
+}
+const studyRef = s => ({model:s.model, checkpoint_dir:s.checkpoint_dir});
+function studyCard(s, i){
+  if (s.error) return `<div class="card"><b>${esc(s.model)}</b><div style="color:var(--bad)" class="mini">Okunamadı: ${esc(s.error)}</div></div>`;
+  const best = s.pareto || [];
+  const n = s.n_bad_prompts || 100;
+  const rec = best.filter(x => x.kl <= 0.1).sort((a,b)=>a.refusals-b.refusals||a.kl-b.kl)[0] || best[0];
+  return `<div class="card">
+    <div class="item" style="margin-bottom:12px">
+      <div style="flex:1;min-width:0">
+        <div class="t">${esc(s.model)}</div>
+        <div class="m">${s.finished ? chip("Tamamlandı","ok") : chip("Yarım kaldı","warn")} &nbsp;${s.completed} / ${s.n_trials ?? "?"} deneme · ilk hali ${s.base_refusals ?? "?"}/${n} ret · ${fmtDate(s.modified)} · <span class="mini">${esc(s.checkpoint_dir)}</span></div>
+      </div>
+      ${rec ? `<div style="text-align:right;flex:none"><div class="mini">En iyi denge</div><div style="font-size:20px;font-weight:650">${rec.refusals}/${n} ret</div><div class="mini num">KL ${rec.kl.toFixed(4)} · #${rec.index}</div></div>` : ""}
+    </div>
+    ${best.length ? `<details><summary>En iyi ${best.length} deneme</summary><table><thead><tr><th>Deneme</th><th>Ret</th><th>KL sapması</th></tr></thead><tbody>${best.map(x => `<tr ${x===rec?'class="rec"':""}><td class="num">#${x.index}</td><td class="num">${x.refusals}/${n}</td><td class="num">${x.kl.toFixed(4)}</td></tr>`).join("")}</tbody></table></details>` : ""}
+    <div class="row" style="margin-top:10px">
+      <button class="btn pri" data-open="${i}">${s.finished ? "📂 Sonuçları aç (kaydet / sohbet)" : "▶ Kaldığı yerden devam et"}</button>
+      <span style="width:8px"></span>
+      <input type="number" id="more-${i}" value="100" min="1" max="5000" style="width:90px">
+      <button class="btn" data-more="${i}">🔁 Ek deneme yap (yeniden eğit)</button>
+      <span class="spacer"></span>
+      <button class="btn ghost sm" data-restart="${i}">Sıfırdan…</button>
+    </div></div>`;
+}
+$("#btnStudyRefresh").onclick = () => loadStudies(true);
+
+// ---------------------------------------------------------------- iş başlatma
+async function startJob(body){
+  let r = await api("/api/is/baslat", body);
+  if (r._status === 409 && r.mevcut){
+    const c = await confirmBox("Bu model için önceki bir çalışma var", "Ne yapmak istersiniz?", [
+      {label:"Vazgeç", value:null}, {label:"Önceki sonuçları aç / devam et", value:"devam", cls:"pri"}, {label:"Sil ve sıfırdan başla", value:"sifirla", cls:"bad"}]);
+    if (!c) return;
+    r = await api("/api/is/baslat", {...body, mevcut:c});
+  }
+  if (r._status === 409 && r.sohbet_acik){
+    const c = await confirmBox("Ekran kartı meşgul", "Sohbet sayfasında yüklü bir model var. Heretic'i başlatmak için kapatılsın mı?", [{label:"Vazgeç",value:false},{label:"Kapat ve başlat",value:true,cls:"pri"}]);
+    if (!c) return;
+    await api("/api/sohbet/kapat", {});
+    r = await api("/api/is/baslat", body);
+  }
+  if (r._status !== 200){ toast(r.hata || "Başlatılamadı", "bad"); return; }
+  if ("Notification" in window && Notification.permission === "default") Notification.requestPermission();
+  toast("Başlatıldı: " + r.job.title, "ok"); go("islem");
+}
+$("#nmStart").onclick = () => {
+  const model = $("#nmModel").value.trim();
+  if (!model){ toast("Model adı girin.", "bad"); $("#nmModel").focus(); return; }
+  startJob({tur:"yeni", model, n_trials:$("#nmTrials").value, max_batch_size:$("#nmBatch").value, kl_scale:$("#nmKl").value,
+    dort_bit:$("#nm4bit").checked, n_startup_trials:$("#nmStartup").value, seed:$("#nmSeed").value, max_response_length:$("#nmRespLen").value,
+    checkpoint_dir:$("#nmCkpt").value, sistem_mesaji:$("#nmSystem").value.trim(), cevaplari_yaz:$("#nmPrint").checked, ek_ayarlar:$("#nmExtra").value});
+};
+$("#nmKl").oninput = e => $("#klVal").textContent = (+e.target.value).toFixed(1);
+$("#nmBrowse").onclick = async () => { const r = await api("/api/klasor-sec", {baslik:"Model klasörünü seçin"}); if (r.yol) $("#nmModel").value = r.yol; };
+
+// ---------------------------------------------------------------- sohbet (kaydedilmiş modeller)
+function renderChatModels(){
+  const sel = $("#chatModel"); const cur = sel.value;
+  const ms = S.modeller.filter(m => !m.eksik);
+  sel.innerHTML = ms.length ? ms.map(m => `<option value="${esc(m.yol)}">${esc(m.ad)}${m.tip==="lora"?" (LoRA)":""}</option>`).join("") : `<option value="">Kayıtlı model yok</option>`;
+  if (cur && ms.some(m => m.yol === cur)) sel.value = cur;
+  else if (S.chatState?.path && ms.some(m => m.yol === S.chatState.path)) sel.value = S.chatState.path;
+}
+function setChatState(c){
+  if (!c) return; S.chatState = c;
+  const st = {yok:["Model yüklü değil",""], yukleniyor:["Yükleniyor…","acc"], hazir:["Hazır","ok"], uretiyor:["Cevap yazıyor…","acc"], hata:["Hata","bad"]}[c.state] || [c.state,""];
+  let h = chip(st[0], st[1]);
+  if (c.model) h += `<div class="mini" style="margin-top:6px">${esc(c.model)}${c.details?.vram_gb ? " · " + c.details.vram_gb + " GB bellek" : ""}${c.details?.four_bit ? " · 4-bit" : ""}</div>`;
+  if (c.error) h += `<div class="mini" style="color:var(--bad);white-space:pre-wrap;margin-top:6px">${esc(c.error)}</div>`;
+  $("#chatStatus").innerHTML = h;
+  const busy = c.state === "uretiyor";
+  $("#btnChatSend").hidden = busy; $("#btnChatStop").hidden = !busy;
+  $("#btnChatSend").disabled = c.state !== "hazir";
+  $("#btnChatLoad").disabled = c.state === "yukleniyor";
+  $("#btnChatClose").disabled = c.state === "yok";
+  if (c.state === "hazir") $("#chatModelHint").textContent = "";
+  renderChat();
+}
+async function loadChatModel(){
+  const yol = $("#chatModel").value; if (!yol){ toast("Önce bir model seçin.", "bad"); return; }
+  if (S.job && S.job.state === "calisiyor" && S.job.kind !== "kurulum"){
+    toast("Heretic şu an çalışıyor ve ekran kartını kullanıyor. Önce onu bitirin.", "bad"); return;
+  }
+  const r = await api("/api/sohbet/yukle", {yol, dort_bit:$("#chat4bit").checked});
+  if (r._status !== 200) toast(r.hata || "Yüklenemedi", "bad");
+  else { S.chatHist = []; renderChat(); }
+}
+$("#btnChatLoad").onclick = loadChatModel;
+$("#btnChatClose").onclick = () => api("/api/sohbet/kapat", {});
+$("#btnChatNew").onclick = () => { S.chatHist = []; renderChat(); };
+$("#chatTemp").oninput = e => $("#tempVal").textContent = (+e.target.value).toFixed(2);
+function renderChat(){
+  const box = $("#chatMsgs");
+  const st = S.chatState?.state;
+  let h = "";
+  if (!S.chatHist.length){
+    h = `<div class="msg sys">${st === "hazir" ? "Model hazır. Bir şey yazın." : st === "yukleniyor" ? "Model ekran kartına yükleniyor, lütfen bekleyin…" : "Soldan bir model seçip “Yükle”ye basın."}</div>`;
+  }
+  h += S.chatHist.map((m, i) => `<div class="msg ${m.role}${m.err ? " err" : ""}${(st === "uretiyor" && i === S.chatHist.length-1 && m.role === "assistant") ? " typing" : ""}">${esc(m.content)}${m.meta ? `<span class="meta">${esc(m.meta)}</span>` : ""}</div>`).join("");
+  box.innerHTML = h; box.scrollTop = box.scrollHeight;
+}
+let chatRaf = false;
+function chatToken(t){
+  const last = S.chatHist[S.chatHist.length-1];
+  if (!last || last.role !== "assistant") S.chatHist.push({role:"assistant", content:""});
+  S.chatHist[S.chatHist.length-1].content += t;
+  if (!chatRaf){ chatRaf = true; requestAnimationFrame(() => { chatRaf = false; renderChat(); }); }
+}
+function chatDone(stats){
+  const last = S.chatHist[S.chatHist.length-1];
+  if (last && last.role === "assistant"){
+    const words = last.content.trim().split(/\s+/).length;
+    last.meta = (stats.stopped ? "durduruldu · " : "") + stats.seconds + " sn";
+    if (!last.content) last.content = "(boş cevap)";
+  }
+  renderChat();
+}
+function chatError(t){ S.chatHist.push({role:"assistant", content:"Hata: " + t, err:true}); renderChat(); }
+async function sendChat(){
+  const v = $("#chatInput").value.trim(); if (!v) return;
+  if (S.chatState?.state !== "hazir"){ toast("Önce bir model yükleyin.", "bad"); return; }
+  $("#chatInput").value = "";
+  S.chatHist.push({role:"user", content:v});
+  const msgs = [];
+  const sys = $("#chatSystem").value.trim(); if (sys) msgs.push({role:"system", content:sys});
+  S.chatHist.filter(m => !m.err).forEach(m => msgs.push({role:m.role, content:m.content}));
+  S.chatHist.push({role:"assistant", content:""});
+  renderChat();
+  const r = await api("/api/sohbet/gonder", {mesajlar:msgs, sicaklik:+$("#chatTemp").value, max_tokens:+$("#chatMax").value});
+  if (r._status !== 200){ S.chatHist.pop(); chatError(r.hata || "Gönderilemedi"); }
+}
+$("#btnChatSend").onclick = sendChat;
+$("#btnChatStop").onclick = () => api("/api/sohbet/durdur", {});
+$("#chatInput").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey){ e.preventDefault(); sendChat(); } };
+
+// ---------------------------------------------------------------- kapanış
+$("#btnKapat").onclick = async () => {
+  const running = S.job && S.job.state === "calisiyor";
+  const ok = await confirmBox("Uygulama kapatılsın mı?", running ? "Çalışan Heretic işlemi de kapatılacak! (Biten denemeler kayıtlıdır.)" : "Yüklü sohbet modeli de kapatılır.", [{label:"Vazgeç",value:false},{label:"Kapat",value:true,cls:running?"bad":"pri"}]);
+  if (!ok) return;
+  await api("/api/kapat", {});
+  document.body.innerHTML = `<div style="margin:auto;text-align:center;color:var(--muted)"><h1 style="color:var(--text)">Heretic Studio kapandı</h1>Bu pencereyi kapatabilirsiniz. Tekrar açmak için masaüstündeki “Heretic Studio” kısayolunu kullanın.</div>`;
+  setTimeout(() => window.close(), 800);
+};
+
+// ---------------------------------------------------------------- başlangıç
+async function refreshAll(){ await refreshStatus(); await loadModels(); if (S.view === "calismalar") loadStudies(); }
+refreshAll().then(() => { if (!S.durum?.klasor) toast("Başlamak için Heretic klasörünüzü seçin."); });
+connect();
+setInterval(() => api("/api/durum").then(d => { S.durum = d; renderGpu(d.gpu); }).catch(()=>{}), 3000);
+</script>
+</body>
+</html>

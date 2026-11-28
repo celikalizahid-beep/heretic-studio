@@ -190,8 +190,62 @@ class YerelMotorTest(unittest.TestCase):
         olaylar = []
         m = motor.YerelMotor(olaylar.append)
         m.hiz_guncelle(41.5)
+        self.assertIsNone(m.bilgi()["hiz"])
+        m._durum = "hazir"
+        m.hiz_guncelle(41.5)
         self.assertEqual(m.bilgi()["hiz"], 41.5)
         m.kapat()
+        self.assertEqual(m.bilgi()["durum"], "kapali")
+
+    def test_bos_port_hatasi(self):
+        olaylar = []
+        m = motor.YerelMotor(olaylar.append)
+        with mock.patch.object(motor, "bos_port", side_effect=RuntimeError("yok")):
+            m.baslat("x.gguf", 1024, 1)
+        self.assertEqual(m.bilgi()["durum"], "hata")
+        self.assertIn("yok", m.bilgi()["hata"])
+        self.assertEqual(olaylar[-1]["motor"]["durum"], "hata")
+
+    def _sahte_sunucu(self, port):
+        kod = chr(10).join([
+            "import http.server,sys",
+            "class H(http.server.BaseHTTPRequestHandler):",
+            "    def do_GET(self):",
+            "        self.send_response(200); self.end_headers(); self.wfile.write(b'ok')",
+            "    def log_message(self,*a): pass",
+            "http.server.HTTPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()",
+        ])
+        return [sys.executable, "-c", kod, str(port)]
+
+    def test_hazir_olur_ve_kapat_surec_birakmaz(self):
+        olaylar = []
+        m = motor.YerelMotor(olaylar.append)
+        with mock.patch.object(m, "_komut", side_effect=lambda g, port, b, c: self._sahte_sunucu(port)):
+            m.baslat("x.gguf", 1024, 1)
+            for _ in range(100):
+                if m.bilgi()["durum"] != "yukleniyor":
+                    break
+                time.sleep(0.1)
+            self.assertEqual(m.bilgi()["durum"], "hazir")
+            proc = m._proc
+            m.kapat()
+        self.assertIsNotNone(proc.poll())
+        self.assertEqual(m.bilgi()["durum"], "kapali")
+
+    def test_yukleniyorken_kapat(self):
+        m = motor.YerelMotor(lambda e: None)
+        bekle = [sys.executable, "-c", "import time; time.sleep(60)"]
+        with mock.patch.object(m, "_komut", return_value=bekle):
+            m.baslat("x.gguf", 1024, 1)
+            for _ in range(50):
+                if m._proc is not None:
+                    break
+                time.sleep(0.1)
+            proc = m._proc
+            self.assertIsNotNone(proc)
+            m.kapat()
+        self.assertIsNotNone(proc.poll())
+        time.sleep(1)
         self.assertEqual(m.bilgi()["durum"], "kapali")
 
 

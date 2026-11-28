@@ -181,6 +181,15 @@ def surec_agacini_kapat(proc):
             proc.kill()
         except Exception:
             pass
+    try:
+        proc.wait(timeout=5)
+    except Exception:
+        pass
+    try:
+        if proc.stderr:
+            proc.stderr.close()
+    except Exception:
+        pass
 
 
 def komut_olustur(server, gguf, port, baglam, cpu_moe):
@@ -268,24 +277,31 @@ class YerelMotor:
 
     def baslat(self, gguf, baglam, cpu_moe):
         self.kapat()
+        try:
+            port = bos_port()
+            hata = ""
+        except Exception as e:
+            port = None
+            hata = f"Motor başlatılamadı: {e}"
         with self._kilit:
             self._nesil += 1
             nesil = self._nesil
-            self._durum = "yukleniyor"
+            self._durum = "yukleniyor" if port else "hata"
             self._model = Path(gguf).stem
             self._yol = str(gguf)
-            self._port = bos_port()
+            self._port = port
             self._baglam = baglam
             self._cpu_moe = cpu_moe
             self._hiz = None
-            self._hata = ""
+            self._hata = hata
         self._yay()
-        threading.Thread(target=self._calistir, args=(nesil, gguf, baglam, cpu_moe), daemon=True).start()
+        if port:
+            threading.Thread(target=self._calistir, args=(nesil, port, gguf, baglam, cpu_moe), daemon=True).start()
 
-    def _calistir(self, nesil, gguf, baglam, cpu_moe):
+    def _calistir(self, nesil, port, gguf, baglam, cpu_moe):
         proc = None
         try:
-            komut = self._komut(gguf, self._port, baglam, cpu_moe)
+            komut = self._komut(gguf, port, baglam, cpu_moe)
             proc = subprocess.Popen(
                 komut, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE, creationflags=NO_WINDOW,
@@ -301,12 +317,21 @@ class YerelMotor:
         son = collections.deque(maxlen=8)
 
         def oku():
-            for satir in iter(proc.stderr.readline, b""):
-                son.append(satir.decode("utf-8", "replace").rstrip())
+            try:
+                for satir in iter(proc.stderr.readline, b""):
+                    son.append(satir.decode("utf-8", "replace").rstrip())
+            except (ValueError, OSError):
+                pass
+            finally:
+                try:
+                    proc.stderr.close()
+                except Exception:
+                    pass
 
         okuyucu = threading.Thread(target=oku, daemon=True)
         okuyucu.start()
-        url = f"http://127.0.0.1:{self._port}/health"
+        url = f"http://127.0.0.1:{port}/health"
+        acici = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         bitis = time.monotonic() + HAZIR_ZAMAN_ASIMI
         while time.monotonic() < bitis:
             with self._kilit:
@@ -318,7 +343,7 @@ class YerelMotor:
                 self._ayarla(nesil, durum="hata", hata=f"Motor beklenmedik şekilde kapandı (kod {kod}).\n" + "\n".join(son))
                 return
             try:
-                with urllib.request.urlopen(url, timeout=2) as r:
+                with acici.open(url, timeout=2) as r:
                     if r.status == 200:
                         self._ayarla(nesil, durum="hazir")
                         break
@@ -355,5 +380,7 @@ class YerelMotor:
 
     def hiz_guncelle(self, tps):
         with self._kilit:
+            if self._durum != "hazir":
+                return
             self._hiz = tps
         self._yay()

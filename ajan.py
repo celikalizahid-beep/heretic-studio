@@ -722,12 +722,33 @@ from collections import deque
 from motor import NO_WINDOW, surec_agacini_kapat
 
 GOOSE_EKLENTILERI_ACIK = ("developer", "analyze")
-GOOSE_EKLENTILERI_KAPALI = ("summon", "extensionmanager", "apps", "scheduler",
-                            "computercontroller", "todo", "memory", "chatrecall")
-GOOSE_EKLENTI_ACIKLAMA = {
-    "developer": "Write and edit files, and execute shell commands",
-    "analyze": "Analyze code structure with tree-sitter",
-}
+# (anahtar, type, name, display_name, description, timeout) — Goose 1.61.1 varsayılan config'inden.
+GOOSE_EKLENTILERI = (
+    ("computercontroller", "builtin", "computercontroller", "Computer Controller",
+     "General computer control tools that don't require you to be a developer or engineer.", 300),
+    ("analyze", "platform", "analyze", "Analyze",
+     "Analyze code structure with tree-sitter: directory overviews, file details, symbol call graphs", None),
+    ("extensionmanager", "platform", "Extension Manager", "Extension Manager",
+     "Enable extension management tools for discovering, enabling, and disabling extensions", None),
+    ("todo", "platform", "todo", "Todo",
+     "Enable a todo list for goose so it can keep track of what it is doing", None),
+    ("developer", "platform", "developer", "Developer",
+     "Write and edit files, and execute shell commands", None),
+    ("summon", "platform", "summon", "Summon", "Load knowledge and delegate tasks to subagents", None),
+    ("chatrecall", "platform", "chatrecall", "Chat Recall",
+     "Search past conversations and load session summaries for contextual memory", None),
+    ("summarize", "platform", "summarize", "Summarize",
+     "Load files/directories and get an LLM summary in a single call", None),
+    ("apps", "platform", "apps", "Apps", "Create and manage custom Goose apps through chat.", None),
+    ("tom", "platform", "tom", "Top Of Mind", "Inject custom context into every turn", None),
+    ("code_execution", "platform", "code_execution", "Code Mode",
+     "Goose will make extension calls through code execution, saving tokens", None),
+    ("scheduler", "platform", "scheduler", "Scheduler", "Create and manage scheduled recipe execution", None),
+    ("autovisualiser", "builtin", "autovisualiser", "Auto Visualiser",
+     "Data visualization and UI generation tools", 300),
+    ("memory", "builtin", "memory", "Memory", "Teach goose your preferences as you go.", 300),
+    ("tutorial", "builtin", "tutorial", "Tutorial", "Access interactive tutorials and guides", 300),
+)
 PERMISSION_BOS = "user:\n  always_allow: []\n  ask_before: []\n  never_allow: []\n"
 
 
@@ -744,23 +765,50 @@ def goose_bul(ayarlar: dict) -> "Path | None":
     return Path(bulunan) if bulunan else None
 
 
-def _config_metni(model: str) -> str:
-    satir = ["GOOSE_PROVIDER: openai", f"GOOSE_MODEL: {json.dumps(model)}",
-             "GOOSE_TELEMETRY_ENABLED: false", "extensions:"]
-    for ad in GOOSE_EKLENTILERI_ACIK:
-        satir += [f"  {ad}:", "    enabled: true", "    type: platform", f"    name: {ad}",
-                  f"    description: {json.dumps(GOOSE_EKLENTI_ACIKLAMA[ad])}", "    bundled: true"]
-    for ad in GOOSE_EKLENTILERI_KAPALI:
-        satir += [f"  {ad}:", "    enabled: false", "    type: platform", f"    name: {ad}",
-                  "    bundled: true"]
+def _eklenti_blogu() -> str:
+    satir = ["extensions:"]
+    for anahtar, tur, ad, gorunen, acik, zaman in GOOSE_EKLENTILERI:
+        satir += [f"  {anahtar}:", f"    enabled: {'true' if anahtar in GOOSE_EKLENTILERI_ACIK else 'false'}",
+                  f"    type: {tur}", f"    name: {json.dumps(ad)}",
+                  f"    description: {json.dumps(acik)}", f"    display_name: {json.dumps(gorunen)}"]
+        if zaman:
+            satir.append(f"    timeout: {zaman}")
+        satir.append("    bundled: true")
     return "\n".join(satir) + "\n"
+
+
+def _config_metni(model: str) -> str:
+    return ("GOOSE_PROVIDER: openai\n" f"GOOSE_MODEL: {json.dumps(model)}\n"
+            "GOOSE_TELEMETRY_ENABLED: false\n" + _eklenti_blogu())
+
+
+def _eklentileri_yenile(metin: str) -> str:
+    """Var olan config'te `extensions:` bloğunu bizimkiyle değiştirir (yoksa sona ekler)."""
+    satirlar = metin.splitlines()
+    out, i, bulundu = [], 0, False
+    while i < len(satirlar):
+        if satirlar[i].startswith("extensions:"):
+            bulundu = True
+            out.append(_eklenti_blogu().rstrip("\n"))
+            i += 1
+            while i < len(satirlar) and (not satirlar[i].strip() or satirlar[i][0] in " \t-#"):
+                i += 1
+            continue
+        out.append(satirlar[i])
+        i += 1
+    if not bulundu:
+        out.append(_eklenti_blogu().rstrip("\n"))
+    return "\n".join(out) + "\n"
 
 
 def goose_kok_hazirla(kok: Path, model: str) -> None:
     cfg = Path(kok) / "config"
     cfg.mkdir(parents=True, exist_ok=True)
     yol = cfg / "config.yaml"
-    if not yol.exists():
+    if yol.exists():
+        # Goose bir şey açmış olsa bile eklentiler her açılışta yeniden sabitlenir.
+        yol.write_text(_eklentileri_yenile(yol.read_text(encoding="utf-8")), encoding="utf-8", newline="\n")
+    else:
         yol.write_text(_config_metni(model), encoding="utf-8", newline="\n")
     # Goose araya "always_allow" yazmış olsa bile her açılışta sıfırlanır.
     (cfg / "permission.yaml").write_text(PERMISSION_BOS, encoding="utf-8", newline="\n")

@@ -85,11 +85,22 @@ class AcpTestleri(unittest.TestCase):
         perm = kok / "config" / "permission.yaml"
         self.assertIn("always_allow: []", perm.read_text(encoding="utf-8"))
         perm.write_text("user:\n  always_allow:\n  - shell\n", encoding="utf-8")
-        cfg_once = (kok / "config" / "config.yaml")
-        cfg_once.write_text("ozel", encoding="utf-8")
+        for ad in ("tom", "summarize", "code_execution", "autovisualiser", "tutorial", "extensionmanager"):
+            self.assertRegex(blok, ad + r":\s*\n\s+enabled: false")
+        self.assertEqual(blok.count("enabled: true"), 2)
+        cfg_yol = kok / "config" / "config.yaml"
+        # Goose config'i bozmuş: summon açık, başka anahtarlar var, extensions ortada
+        cfg_yol.write_text("GOOSE_MODE: x\nextensions:\n  summon:\n    enabled: true\n"
+                           "  yeni:\n    enabled: true\nproviders:\n  a: 1\n", encoding="utf-8")
         ajan.goose_kok_hazirla(kok, "m")
         self.assertNotIn("shell", perm.read_text(encoding="utf-8"))
-        self.assertEqual(cfg_once.read_text(encoding="utf-8"), "ozel")
+        yeni = cfg_yol.read_text(encoding="utf-8")
+        self.assertIn("GOOSE_MODE: x", yeni)
+        self.assertIn("providers:\n  a: 1", yeni)
+        self.assertNotIn("yeni:", yeni)
+        self.assertEqual(yeni.split("extensions:")[1].split("providers:")[0].count("enabled: true"), 2)
+        self.assertRegex(yeni, r"summon:\s*\n\s+enabled: false")
+        self.assertEqual(yeni.count("extensions:"), 1)
 
     def test_ortam_ve_bul(self):
         e = ajan.goose_ortam(self.tmp, "http://127.0.0.1:8766", "m", 32768)

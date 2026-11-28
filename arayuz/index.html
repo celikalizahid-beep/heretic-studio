@@ -137,6 +137,39 @@ details summary{cursor:pointer;color:var(--muted);margin:6px 0 12px}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:13px}
 .kv span:nth-child(odd){color:var(--faint)}
 .mini{font-size:12px;color:var(--faint)}
+/* ajan */
+.ajan-bar{margin-bottom:14px;display:flex;flex-direction:column;gap:10px}
+.ajan-bar .row{gap:8px 12px}
+.ajan-wrap{display:grid;grid-template-columns:240px minmax(0,1fr);gap:16px;height:calc(100vh - 290px);min-height:420px}
+.ajan-side{overflow:auto;display:flex;flex-direction:column;gap:8px}
+.ajan-chat{cursor:pointer;display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel2);min-width:0}
+.ajan-chat:hover{border-color:var(--faint)}
+.ajan-chat.on{border-color:var(--accent);background:var(--accent-bg)}
+.ajan-chat span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.arac{max-width:92%;margin:0 0 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);padding:9px 12px;min-width:0}
+.arac .bas{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.arac .bas b{font-weight:600}
+.arac .ozet{font:12.5px/1.4 var(--mono);color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:5px 8px;margin-top:7px;white-space:pre-wrap;word-break:break-all}
+.arac details{margin:6px 0 0}
+.arac details summary{margin:0;font-size:12.5px}
+.arac pre{margin:6px 0 0;max-height:260px;overflow:auto;background:#08090c;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:12px/1.45 var(--mono);color:#c9cfdb;white-space:pre-wrap;word-break:break-word}
+.arac.izin{border-color:var(--warn);background:var(--warn-bg)}
+.arac.izin.bitti{border-color:var(--line);background:var(--panel2)}
+.arac .uyari{color:var(--warn);font-size:12.5px;margin-top:6px}
+.arac .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:9px}
+@media(max-width:700px){
+  body{flex-direction:column}
+  aside{width:100%;flex-direction:row;align-items:center;padding:6px 8px;border-right:0;border-bottom:1px solid var(--line)}
+  aside .logo,aside .side-bottom{display:none}
+  nav{display:flex;flex:1;min-width:0;overflow-x:auto}
+  nav button{width:auto;flex:none;white-space:nowrap;padding:8px 10px}
+  header{padding:10px 12px}
+  .content{padding:14px 12px 30px}
+  .ajan-wrap{grid-template-columns:minmax(0,1fr);height:auto;min-height:0}
+  .ajan-side{max-height:180px}
+  .ajan-wrap .chat-main{height:70vh}
+  .arac{max-width:100%}
+}
 </style>
 </head>
 <body>
@@ -146,6 +179,7 @@ details summary{cursor:pointer;color:var(--muted);margin:6px 0 12px}
   <nav id="nav">
     <button data-v="ana" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Ana Sayfa</button>
     <button data-v="sohbet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>Sohbet</button>
+    <button data-v="ajan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 7V3M9 13h.01M15 13h.01M9 16.5h6"/></svg>Ajan<span class="badge ask" id="navAjanBadge" hidden></span></button>
     <button data-v="yeni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>Yeni Model</button>
     <button data-v="calismalar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/></svg>Çalışmalar</button>
     <button data-v="modeller"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>Modeller</button>
@@ -238,6 +272,26 @@ details summary{cursor:pointer;color:var(--muted);margin:6px 0 12px}
             <textarea id="chatInput" placeholder="Mesajınızı yazın… (Enter gönderir, Shift+Enter yeni satır)"></textarea>
             <button class="btn pri" id="btnChatSend">Gönder</button>
             <button class="btn bad" id="btnChatStop" hidden>Durdur</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- AJAN -->
+    <section class="view" id="v-ajan">
+      <div class="card ajan-bar" id="ajanBar"></div>
+      <div class="ajan-wrap">
+        <div class="card ajan-side">
+          <button class="btn pri" id="btnAjanYeni">+ Yeni sohbet</button>
+          <div id="ajanListe" style="display:flex;flex-direction:column;gap:6px"></div>
+          <button class="btn sm" id="btnAjanKlasor" style="margin-top:auto">📁 Klasörü aç</button>
+        </div>
+        <div class="card chat-main">
+          <div class="msgs" id="ajanMsgs"></div>
+          <div class="composer">
+            <textarea id="ajanInput" placeholder="Ajana bir görev yazın… (Enter gönderir, Shift+Enter yeni satır)"></textarea>
+            <button class="btn pri" id="btnAjanGonder">Gönder</button>
+            <button class="btn bad" id="btnAjanDurdur" hidden>Durdur</button>
           </div>
         </div>
       </div>
@@ -388,6 +442,7 @@ function go(v){
   if (v === "modeller") loadModels();
   if (v === "calismalar") loadStudies();
   if (v === "sohbet") loadModels();
+  if (v === "ajan") ajanGirdi();
   if (v === "islem") renderLog(true);
 }
 $$("#nav button").forEach(b => b.onclick = () => go(b.dataset.v));
@@ -607,7 +662,7 @@ function connect(){
     switch (ev.type){
       case "snapshot":
         S.job = ev.is; S.log = ev.is ? (ev.is.log || "") : ""; S.jobChat = ev.is ? (ev.is.chat || []) : [];
-        renderLog(true); setChatState(ev.sohbet); showPrompt(); renderJobChat(); break;
+        renderLog(true); setChatState(ev.sohbet); showPrompt(); renderJobChat(); ajanOlay(ev); break;
       case "log": if (S.job && ev.job === S.job.id) appendLog(ev.text); break;
       case "progress": if (S.job && ev.job === S.job.id){ S.job.progress = ev.progress; updateJobChrome(); } break;
       case "prompt": if (S.job && ev.job === S.job.id){ S.job.prompt = ev.prompt; showPrompt(); notifyAsk(ev.prompt); } break;
@@ -633,6 +688,8 @@ function connect(){
       case "sohbet_bitti": chatDone(ev.stats); break;
       case "sohbet_hata": chatError(ev.text); break;
       case "sohbet_log": $("#chatModelHint").textContent = ev.text; break;
+      case "motor_durum": case "motor_indirme": case "ajan_durum": case "ajan_mesaj": case "ajan_arac":
+      case "ajan_izin": case "ajan_karar": case "ajan_tur_bitti": case "ajan_kullanim": ajanOlay(ev); break;
     }
   };
   es.onerror = () => { es.close(); setTimeout(connect, 2000); };
@@ -650,6 +707,7 @@ async function refreshStatus(){
   $("#hdrPath").textContent = d.klasor || "seçilmedi";
   if (!$("#folderInput").value && d.klasor) $("#folderInput").value = d.klasor;
   renderGpu(d.gpu); renderFolderStatus(d); setChatState(d.sohbet);
+  ajanDurumdan(d);
   if (d.is && (!S.job || S.job.id !== d.is.id || S.job.state !== d.is.state)){ /* olaylar zaten güncelliyor */ }
 }
 function renderGpu(g){
@@ -918,6 +976,365 @@ $("#btnChatSend").onclick = sendChat;
 $("#btnChatStop").onclick = () => api("/api/sohbet/durdur", {});
 $("#chatInput").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey){ e.preventDefault(); sendChat(); } };
 
+// ---------------------------------------------------------------- Ajan
+// Goose'dan gelen her metin (başlık, komut, dosya içeriği, çıktı, ajan yazısı) güvenilmezdir:
+// yalnızca textContent ile yazılır, asla HTML olarak yorumlanmaz.
+S.ajan = { sohbetler:[], aktif:null, akis:[], bekleyen:{}, araclar:{}, motor:null, bilgi:null, kurulu:null, kuruluyor:false,
+           indirme:null, kullanim:null, tur:null, baslatiyor:false };
+const AJ_ARAC_DURUM = {pending:["bekliyor",""], in_progress:["çalışıyor","acc"], completed:["tamamlandı","ok"], failed:["başarısız","bad"]};
+const AJ_MOTOR_DURUM = {kapali:["kapalı",""], yukleniyor:["model yükleniyor…","warn"], hazir:["hazır","ok"], hata:["hata","bad"]};
+const AJ_GOOSE_DURUM = {durdu:["kapalı",""], baglaniyor:["bağlanıyor…","warn"], bagli:["bağlı","ok"], hata:["hata","bad"]};
+function ajEl(tag, cls, text){ const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function ajKisalt(t, n){ t = String(t ?? ""); return t.length > n ? "…" + t.slice(t.length - n) : t; }
+function ajOzet(g){
+  if (g == null) return "";
+  if (typeof g === "string") return g;
+  if (typeof g !== "object") return String(g);
+  const v = g.command ?? g.path ?? g.file_path ?? g.target_file ?? g.url ?? "";
+  return typeof v === "string" ? v : JSON.stringify(v);
+}
+function ajIcerik(g){
+  if (g == null || typeof g !== "object") return "";
+  const v = g.content ?? g.text ?? g.file_text ?? g.new_str ?? g.diff;
+  if (typeof v === "string") return v;
+  const kalan = Object.keys(g).filter(k => !["command","path","file_path","target_file","url"].includes(k));
+  return kalan.length ? JSON.stringify(g, null, 2) : "";
+}
+function ajanKaradi(a){ // karar kodu -> [metin, tür]
+  switch (a.karar){
+    case "kabul": return [a.hep ? "✅ kabul edildi (bu sohbette hep)" : "✅ kabul edildi", "ok"];
+    case "ret": return ["❌ reddedildi", "bad"];
+    case "otomatik_ret": return ["⛔ Engellendi" + (a.neden ? ": " + a.neden : ""), "bad"];
+    case "otomatik_kabul": return ["🤖 otomatik kabul", "acc"];
+    case "iptal": return ["⏹ iptal", ""];
+    case "kapali": return ["bağlantı kapandı", ""];
+  }
+  return null;
+}
+
+// ---- veri
+function ajanBilgi(motor, bilgi){
+  const A = S.ajan;
+  if (motor) A.motor = motor;
+  if (bilgi){ A.bilgi = bilgi; A.kullanim = bilgi.kullanim && bilgi.kullanim.size ? bilgi.kullanim : A.kullanim; }
+}
+function ajanDurumdan(d){
+  const A = S.ajan;
+  ajanBilgi(d.motor, d.ajan);
+  A.kurulu = d.motor_kurulu; A.kuruluyor = !!d.motor_kuruluyor; A.goose = d.goose;
+  ajanCiz("ust");
+}
+function ajanAkisEkle(ev){
+  const A = S.ajan, t = ev.type || ev.tip;
+  if (t === "kullanici"){ A.akis.push({k:"user", metin:String(ev.metin ?? "")}); return; }
+  if (t === "ajan_mesaj"){
+    const son = A.akis[A.akis.length-1], m = String(ev.metin ?? "");
+    if (son && son.k === "agent") son.metin += m; else A.akis.push({k:"agent", metin:m});
+  } else if (t === "ajan_arac"){
+    let a = A.araclar[ev.id];
+    if (!a){ a = {k:"arac", id:ev.id, baslik:"", arac:"", girdi:null, durum:"pending", cikti:"", karar:null, neden:"", izin:null}; A.araclar[ev.id] = a; A.akis.push(a); }
+    for (const k of ["baslik","arac","girdi","durum","cikti"]) if (ev[k] !== undefined && ev[k] !== null) a[k] = ev[k];
+  } else if (t === "ajan_karar"){
+    const a = A.araclar[ev.id];
+    if (ev.karar === "otomatik_ret" || ev.karar === "otomatik_kabul"){
+      if (a){ a.karar = ev.karar; a.neden = ev.neden || ""; }
+      else { const kd = ajanKaradi({karar:ev.karar, neden:ev.neden}); A.akis.push({k:"sys", metin:kd[0]}); }
+      return;
+    }
+    const adaylar = Object.values(A.bekleyen).filter(x => x.no === ev.no || ev.no == null);
+    const iz = adaylar.find(x => x.tid === ev.id) || adaylar.find(x => x.tid == null);
+    if (iz){ iz.karar = ev.karar; delete A.bekleyen[iz.istek_id]; }
+    if (a){ a.karar = ev.karar; a.hep = iz && iz.hep; }
+  }
+}
+function ajanIzinKapat(no, neden){
+  const A = S.ajan;
+  for (const [id, iz] of Object.entries(A.bekleyen)) if (no == null || iz.no === no){ iz.karar = neden; delete A.bekleyen[id]; }
+}
+function ajanIzinEkle(ev){
+  const A = S.ajan;
+  if (A.bekleyen[ev.istek_id]) return;
+  const iz = {k:"izin", istek_id:ev.istek_id, no:ev.no, arac:ev.arac || "", baslik:ev.baslik || "", girdi:ev.girdi ?? null,
+              uyari:ev.uyari || "", hep_gizli:!!ev.hep_gizli, karar:null, gonderildi:false, tid:null, hep:false};
+  if (ev.no === A.aktif){
+    for (let i = A.akis.length - 1; i >= 0; i--){
+      const x = A.akis[i];
+      if (x.k === "arac" && !x.izin && x.baslik === iz.baslik){ x.izin = iz; iz.tid = x.id; break; }
+    }
+    A.akis.push(iz);
+  }
+  A.bekleyen[iz.istek_id] = iz;
+}
+async function ajanYukle(no){
+  const A = S.ajan;
+  A.aktif = no; A.akis = []; A.araclar = {};
+  for (const [id, iz] of Object.entries(A.bekleyen)) if (iz.no === no) delete A.bekleyen[id];
+  const r = await api("/api/ajan/gecmis?no=" + encodeURIComponent(no));
+  if (A.aktif !== no) return;
+  for (const k of (r.gecmis || [])){
+    const t = k.tip || k.type;
+    if (t === "ajan_izin") ajanIzinEkle({...k, no});
+    else ajanAkisEkle({...k, type:t, no});
+  }
+  // geçmişte açık kalmış ama sunucuda artık bekleyen olmayan istekler kapalıdır
+  const canli = new Set(((A.bilgi && A.bilgi.bekleyen) || []).map(b => b.istek_id));
+  for (const [id, iz] of Object.entries(A.bekleyen)) if (iz.no === no && !canli.has(id)){ iz.karar = "kapali"; delete A.bekleyen[id]; }
+  for (const b of ((A.bilgi && A.bilgi.bekleyen) || [])) if (b.no === no) ajanIzinEkle(b);
+  ajanCiz();
+}
+async function ajanListele(){
+  const r = await api("/api/ajan/sohbetler");
+  S.ajan.sohbetler = r.sohbetler || [];
+  ajanCiz("liste");
+}
+
+// ---- olaylar
+function ajanOlay(ev){
+  const A = S.ajan;
+  switch (ev.type){
+    case "snapshot":
+      ajanBilgi(ev.motor, ev.ajan);
+      A.tur = ev.ajan ? ev.ajan.tur : null;
+      if (ev.ajan && ev.ajan.aktif_no != null && A.aktif == null) ajanYukle(ev.ajan.aktif_no);
+      else if (A.aktif != null) ajanYukle(A.aktif);   // bağlantı kopmuşsa kaçan olayları geçmişten tamamla
+      break;
+    case "motor_durum":
+      A.motor = ev;
+      if (ev.durum === "hata"){ A.baslatiyor = false; toast("Motor: " + (ev.hata || "hata"), "bad"); }
+      break;
+    case "motor_indirme":
+      if (ev.asama === "bitti"){ A.indirme = null; A.kurulu = true; A.kuruluyor = false; toast("Motor kuruldu.", "ok"); refreshStatus(); }
+      else if (ev.asama === "hata"){ A.indirme = null; A.kuruluyor = false; toast("Motor indirilemedi: " + (ev.hata || ""), "bad"); }
+      else { A.indirme = ev; A.kuruluyor = true; }
+      break;
+    case "ajan_durum":
+      A.bilgi = {...(A.bilgi || {}), durum:ev.durum, hata:ev.hata || ""};
+      if (ev.durum === "bagli"){ A.baslatiyor = false; ajanListele(); }
+      else if (ev.durum === "hata" || ev.durum === "durdu" || ev.durum === "baglaniyor"){
+        if (ev.durum !== "baglaniyor") A.baslatiyor = false;
+        A.tur = null; ajanIzinKapat(null, "kapali");
+        if (ev.durum === "hata") toast("Ajan: " + (ev.hata || "hata"), "bad");
+      }
+      break;
+    case "ajan_kullanim": if (ev.no === A.aktif || A.aktif == null) A.kullanim = {used:ev.used, size:ev.size}; break;
+    case "ajan_izin":
+      ajanIzinEkle(ev);
+      if (S.view !== "ajan" || document.hidden){
+        notifyAsk({kind:"ajan", message:"Ajan izin istiyor: " + (ev.arac || "") + " " + ajKisalt(ajOzet(ev.girdi) || ev.baslik, 80)});
+        if (S.view !== "ajan") toast("Ajan bir izin bekliyor.");
+      }
+      break;
+    case "ajan_tur_bitti":
+      if (ev.no === A.aktif || A.aktif == null){
+        A.tur = null;
+        ajanIzinKapat(ev.no, "iptal");
+        if (ev.hata) A.akis.push({k:"sys", metin:"Tur hatayla bitti: " + ev.hata});
+        else if (ev.stopReason === "cancelled") A.akis.push({k:"sys", metin:"⏹ Durduruldu"});
+      }
+      break;
+    default:   // ajan_mesaj, ajan_arac, ajan_karar
+      if (ev.no === A.aktif) ajanAkisEkle(ev);
+      else if (ev.type === "ajan_karar") ajanAkisEkle(ev);   // başka sohbetin bekleyen izni de kapanmalı
+  }
+  ajanCiz();
+}
+
+// ---- çizim
+let ajanKare = 0;
+function ajanCiz(neresi){
+  const A = S.ajan, n = Object.keys(A.bekleyen).length;
+  const rz = $("#navAjanBadge"); rz.hidden = !n; rz.textContent = n;
+  if (S.view !== "ajan") return;
+  if (neresi === "ust"){ ajanUstCiz(); return; }
+  if (neresi === "liste"){ ajanListeCiz(); return; }
+  if (ajanKare) return;
+  ajanKare = requestAnimationFrame(() => { ajanKare = 0; ajanUstCiz(); ajanListeCiz(); ajanAkisCiz(); });
+}
+function ajanUstCiz(){
+  const A = S.ajan, m = A.motor || {}, b = A.bilgi || {};
+  const md = AJ_MOTOR_DURUM[m.durum] || AJ_MOTOR_DURUM.kapali, gd = AJ_GOOSE_DURUM[b.durum] || AJ_GOOSE_DURUM.durdu;
+  const hiz = m.hiz > 0 ? ` · ${Math.round(m.hiz)} tok/sn` : "";
+  const k = A.kullanim && A.kullanim.size ? ` · bağlam ${(A.kullanim.used/1000).toFixed(1)}k / ${Math.round(A.kullanim.size/1000)}k` : "";
+  const aktif = m.durum === "yukleniyor" || m.durum === "hazir" || b.durum === "bagli" || b.durum === "baglaniyor";
+  const ggufler = S.modeller.filter(x => x.tip === "gguf" && !x.eksik);
+  let h = `<div class="row"><b>Motor:</b>${chip(md[0], md[1])}<span class="mini">${esc(m.model || "")}${esc(hiz)}</span>
+    <span class="spacer"></span>`;
+  if (A.kuruluyor){
+    const i = A.indirme || {};
+    const pct = i.toplam ? Math.min(100, i.indirilen / i.toplam * 100) : 0;
+    const et = {indiriliyor:"İndiriliyor", dogrulaniyor:"Doğrulanıyor", aciliyor:"Açılıyor"}[i.asama] || "Hazırlanıyor";
+    h += `<span class="mini">${esc(et)}${i.toplam ? ` · ${(i.indirilen/1048576).toFixed(0)} / ${(i.toplam/1048576).toFixed(0)} MB` : ""}</span></div>
+      <div class="progress-big"><div style="width:${pct}%"></div></div>`;
+  } else {
+    if (A.kurulu === false) h += `<select id="ajanTur" style="width:auto" title="Motor paketi"><option value="cuda12">CUDA 12</option><option value="cuda13">CUDA 13</option><option value="vulkan">Vulkan</option></select>
+      <button class="btn pri sm" id="btnMotorKur">Motoru indir (~726 MB)</button>`;
+    if (ggufler.length) h += `<select id="ajanGguf" style="width:auto;max-width:260px">` +
+      ggufler.map(x => `<option value="${esc(x.yol)}"${A.secGguf === x.yol ? " selected" : ""}>${esc(x.ad)}</option>`).join("") + `</select>`;
+    h += `<button class="btn ${A.kurulu === false ? "" : "pri"} sm" id="btnAjanBaslat"${A.baslatiyor || b.durum === "bagli" || b.durum === "baglaniyor" ? " disabled" : ""}>${A.baslatiyor ? "Başlatılıyor…" : "Ajanı başlat"}</button>`;
+    if (aktif) h += `<button class="btn sm" id="btnMotorKapat">Motoru kapat</button>`;
+    h += `</div>`;
+  }
+  h += `<div class="row"><b>Goose:</b>${chip(gd[0], gd[1])}<span class="mini">${esc(b.hata || "")}${esc(k)}</span></div>`;
+  if (m.durum === "hata" && m.hata) h += `<div class="mini" style="color:var(--bad)">${esc(m.hata)}</div>`;
+  $("#ajanBar").innerHTML = h;
+  if ($("#btnMotorKur")) $("#btnMotorKur").onclick = () => motorKur($("#ajanTur").value);
+  if ($("#ajanGguf")) $("#ajanGguf").onchange = e => { A.secGguf = e.target.value; };
+  if ($("#btnAjanBaslat")) $("#btnAjanBaslat").onclick = ajanBaslat;
+  if ($("#btnMotorKapat")) $("#btnMotorKapat").onclick = motorKapat;
+  const bagli = b.durum === "bagli";
+  $("#btnAjanGonder").disabled = !bagli || A.aktif == null || A.tur != null;
+  $("#btnAjanGonder").hidden = A.tur != null;
+  $("#btnAjanDurdur").hidden = A.tur == null;
+  $("#btnAjanYeni").disabled = !bagli;
+}
+function ajanListeCiz(){
+  const A = S.ajan, box = $("#ajanListe");
+  box.textContent = "";
+  if (!A.sohbetler.length){ box.appendChild(ajEl("div", "mini", "Henüz sohbet yok.")); }
+  [...A.sohbetler].sort((x, y) => y.no - x.no).forEach(s => {
+    const d = ajEl("div", "ajan-chat" + (s.no === A.aktif ? " on" : ""));
+    d.appendChild(ajEl("span", "", s.ad || ("Sohbet " + s.no)));
+    if (Object.values(A.bekleyen).some(x => x.no === s.no)) d.appendChild(ajEl("span", "chip warn", "izin")).style.flex = "none";
+    d.onclick = () => ajanAc(s.no);
+    box.appendChild(d);
+  });
+}
+function ajanAkisCiz(){
+  const A = S.ajan, box = $("#ajanMsgs");
+  const sonda = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  const kok = document.createDocumentFragment();
+  if (A.aktif == null) kok.appendChild(ajEl("div", "empty", "Bir sohbet seçin ya da yeni sohbet başlatın. Ajan, sohbetin kendi klasöründe çalışır."));
+  else if (!A.akis.length) kok.appendChild(ajEl("div", "empty", "Ajana ne yapmasını istediğinizi yazın."));
+  for (const x of A.akis){
+    if (x.k === "user" || x.k === "agent"){
+      kok.appendChild(ajEl("div", "msg " + (x.k === "user" ? "user" : "assistant"), x.metin));
+    } else if (x.k === "sys"){
+      kok.appendChild(ajEl("div", "msg sys", x.metin));
+    } else if (x.k === "arac"){
+      kok.appendChild(ajanAracKart(x));
+    } else if (x.k === "izin"){
+      kok.appendChild(ajanIzinKart(x));
+    }
+  }
+  if (A.tur != null && A.akis.length && A.akis[A.akis.length-1].k !== "izin") kok.appendChild(ajEl("div", "msg sys typing", "çalışıyor"));
+  box.textContent = ""; box.appendChild(kok);
+  if (sonda) box.scrollTop = box.scrollHeight;
+}
+function ajanDetay(baslik, metin, x, anahtar){
+  const d = ajEl("details"); d.open = !!x[anahtar];
+  d.ontoggle = () => { x[anahtar] = d.open; };
+  d.appendChild(ajEl("summary", "", baslik));
+  d.appendChild(ajEl("pre", "", ajKisalt(metin, 20000)));
+  return d;
+}
+function ajanAracKart(a){
+  const c = ajEl("div", "arac"), bas = ajEl("div", "bas");
+  bas.appendChild(ajEl("b", "", "🛠 " + (a.arac || "araç")));
+  const dd = AJ_ARAC_DURUM[a.durum] || [a.durum, ""];
+  bas.appendChild(ajEl("span", "chip " + dd[1], dd[0]));
+  const kd = ajanKaradi(a); if (kd) bas.appendChild(ajEl("span", "chip " + kd[1], kd[0]));
+  c.appendChild(bas);
+  const oz = ajOzet(a.girdi) || a.baslik;
+  if (oz) c.appendChild(ajEl("div", "ozet", ajKisalt(oz, 600)));
+  const ic = ajIcerik(a.girdi);
+  if (ic) c.appendChild(ajanDetay("İçerik önizlemesi", ic, a, "icAc"));
+  if (a.cikti) c.appendChild(ajanDetay("Çıktı", a.cikti, a, "ciAc"));
+  return c;
+}
+function ajanIzinKart(iz){
+  const acik = !iz.karar;
+  const c = ajEl("div", "arac izin" + (acik ? "" : " bitti"));
+  const bas = ajEl("div", "bas");
+  bas.appendChild(ajEl("b", "", "🔐 İzin: " + (iz.arac || "araç")));
+  const kd = ajanKaradi(iz); if (kd) bas.appendChild(ajEl("span", "chip " + kd[1], kd[0]));
+  c.appendChild(bas);
+  const oz = ajOzet(iz.girdi) || iz.baslik;
+  if (oz) c.appendChild(ajEl("div", "ozet", ajKisalt(oz, 600)));
+  if (iz.uyari) c.appendChild(ajEl("div", "uyari", "⚠ " + iz.uyari));
+  if (acik){
+    const b = ajEl("div", "btns");
+    const yap = (etiket, cls, karar) => { const e = ajEl("button", "btn sm " + cls, etiket); e.disabled = iz.gonderildi; e.onclick = () => ajanIzin(iz.istek_id, karar); b.appendChild(e); };
+    yap("Kabul", "pri", "kabul");
+    if (!iz.hep_gizli) yap("Bu sohbette hep", "", "hep");
+    yap("Reddet", "bad", "ret");
+    c.appendChild(b);
+  }
+  return c;
+}
+
+// ---- eylemler
+function ajanGirdi(){
+  loadModels().then(() => ajanCiz());
+  ajanListele();
+  ajanCiz();
+}
+async function ajanBaslat(){
+  const A = S.ajan; A.baslatiyor = true; ajanCiz("ust");
+  const g = A.secGguf || ($("#ajanGguf") && $("#ajanGguf").value);
+  const r = await api("/api/ajan/baslat", g ? {yol:g} : {});
+  if (r._status !== 200){ A.baslatiyor = false; toast(r.hata || "Ajan başlatılamadı", "bad"); }
+  ajanCiz("ust");
+}
+async function motorKur(tur){
+  const ok = await confirmBox("Motor indirilsin mi?", "Yerel motor (llama.cpp) yaklaşık 726 MB indirilecek. İnternet bağlantısı gerekir ve birkaç dakika sürebilir.", [{label:"Vazgeç",value:false},{label:"İndir",value:true,cls:"pri"}]);
+  if (!ok) return;
+  const r = await api("/api/motor/kur", {tur});
+  if (r._status !== 200){ toast(r.hata || "İndirme başlatılamadı", "bad"); return; }
+  S.ajan.kuruluyor = true; S.ajan.indirme = {asama:"indiriliyor", indirilen:0, toplam:0};
+  ajanCiz("ust");
+}
+async function motorKapat(){
+  const r = await api("/api/motor/kapat", {});
+  if (r._status !== 200) toast(r.hata || "Kapatılamadı", "bad");
+  else { S.ajan.tur = null; ajanIzinKapat(null, "kapali"); S.ajan.baslatiyor = false; }
+  ajanCiz();
+}
+async function ajanYeni(){
+  const r = await api("/api/ajan/yeni", {});
+  if (r._status !== 200){ toast(r.hata || "Sohbet açılamadı", "bad"); return; }
+  const A = S.ajan;
+  A.sohbetler = A.sohbetler.filter(s => s.no !== r.sohbet.no).concat([r.sohbet]);
+  A.aktif = r.sohbet.no; A.akis = []; A.araclar = {};
+  ajanCiz(); $("#ajanInput").focus();
+}
+async function ajanAc(no){
+  const A = S.ajan;
+  if (no === A.aktif) return;
+  const r = await api("/api/ajan/ac", {no});
+  if (r._status !== 200){ toast(r.hata || "Sohbet açılamadı", "bad"); return; }
+  await ajanYukle(no);
+}
+async function ajanGonder(){
+  const A = S.ajan, t = $("#ajanInput").value.trim();
+  if (!t || A.aktif == null || A.tur != null) return;
+  const oge = {k:"user", metin:t};
+  A.akis.push(oge); A.tur = A.aktif; $("#ajanInput").value = ""; ajanCiz();
+  const r = await api("/api/ajan/gonder", {no:A.aktif, metin:t});
+  if (r._status !== 200){
+    A.akis = A.akis.filter(x => x !== oge); A.tur = null; $("#ajanInput").value = t;
+    toast(r.hata || "Gönderilemedi", "bad"); ajanCiz();
+  }
+}
+async function ajanIzin(istekId, karar){
+  const A = S.ajan, iz = A.bekleyen[istekId];
+  if (!iz || iz.gonderildi) return;
+  iz.gonderildi = true; iz.hep = karar === "hep"; ajanCiz();
+  const r = await api("/api/ajan/izin", {istek_id:istekId, karar, no:iz.no});
+  if (r._status === 200) return;   // kart, ajan_karar olayı gelince kapanır
+  toast(r.hata || "Karar gönderilemedi", "bad");
+  if (r._status === 409){ iz.karar = "kapali"; delete A.bekleyen[istekId]; } else iz.gonderildi = false;
+  ajanCiz();
+}
+$("#btnAjanYeni").onclick = ajanYeni;
+$("#btnAjanGonder").onclick = ajanGonder;
+$("#btnAjanDurdur").onclick = () => api("/api/ajan/durdur", {});
+$("#ajanInput").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey){ e.preventDefault(); ajanGonder(); } };
+$("#btnAjanKlasor").onclick = () => {
+  const s = S.ajan.sohbetler.find(x => x.no === S.ajan.aktif);
+  const yol = s ? s.klasor : (S.durum && S.durum.klasor ? S.durum.klasor + "\\Goose" : "");
+  if (yol) api("/api/klasorde-goster", {yol});
+};
+
 // ---------------------------------------------------------------- kapanış
 $("#btnKapat").onclick = async () => {
   const running = S.job && S.job.state === "calisiyor";
@@ -932,7 +1349,7 @@ $("#btnKapat").onclick = async () => {
 async function refreshAll(){ await refreshStatus(); await loadModels(); if (S.view === "calismalar") loadStudies(); }
 refreshAll().then(() => { if (!S.durum?.klasor) toast("Başlamak için Heretic klasörünüzü seçin."); });
 connect();
-setInterval(() => api("/api/durum").then(d => { S.durum = d; renderGpu(d.gpu); }).catch(()=>{}), 3000);
+setInterval(() => api("/api/durum").then(d => { S.durum = d; renderGpu(d.gpu); ajanDurumdan(d); }).catch(()=>{}), 3000);
 </script>
 </body>
 </html>

@@ -45,6 +45,8 @@ def prompt_calistir(istek_id):
         elif "izin" in adim:
             yaz({"jsonrpc": "2.0", "id": "izin-uuid-1", "method": "session/request_permission",
                  "params": adim["izin"]})
+            if adim.get("bekleme") is False:
+                continue
             while True:
                 m = oku()
                 if m is None:
@@ -73,6 +75,8 @@ def main():
         elif yontem == "session/new":
             OTURUM[0] += 1
             yaz({"jsonrpc": "2.0", "id": i, "result": {"sessionId": "s%d" % OTURUM[0]}})
+        elif yontem == "session/load" and SENARYO.get("yukle_hata"):
+            yaz({"jsonrpc": "2.0", "id": i, "error": {"code": -32000, "message": "oturum yok"}})
         elif yontem == "session/load":
             for p in SENARYO.get("yukle", []):
                 yaz({"jsonrpc": "2.0", "method": "session/update", "params": p})

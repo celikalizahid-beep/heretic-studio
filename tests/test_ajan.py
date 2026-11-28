@@ -15,14 +15,14 @@ SECENEKLER = [{"optionId": "allow_once", "kind": "allow_once", "name": "Allow"},
               {"optionId": "reject_once", "kind": "reject_once", "name": "Reject"}]
 
 
-def arac_adimlari(arac, girdi, baslik=None, tid="t1"):
-    baslik = baslik or arac
+def arac_adimlari(arac, girdi, baslik=None, tid="t1", sid="s1", **ek):
+    baslik = arac if baslik is None else baslik
     return [
-        {"bildirim": {"sessionId": "s1", "update": {
+        {"bildirim": {"sessionId": sid, "update": {
             "sessionUpdate": "tool_call", "toolCallId": tid, "title": baslik, "rawInput": girdi,
             "_meta": {"goose": {"toolCall": {"toolName": arac}}}}}},
-        {"izin": {"sessionId": "s1", "toolCall": {"toolCallId": tid, "title": baslik, "rawInput": girdi},
-                  "options": SECENEKLER}},
+        dict({"izin": {"sessionId": sid, "toolCall": {"toolCallId": tid, "title": baslik, "rawInput": girdi},
+                       "options": SECENEKLER}}, **ek),
     ]
 
 
@@ -240,6 +240,177 @@ class AjanTestleri(unittest.TestCase):
         self.assertEqual(self.y.bilgi()["aktif_no"], 1)
         time.sleep(0.2)
         self.assertEqual(self.bul("ajan_mesaj"), [])
+
+    def yeniden(self):
+        self.y.kapat()
+        self.olaylar.clear()
+        self.y = ajan.AjanYoneticisi(self._yayinla)
+        self.addCleanup(self.y.kapat)
+
+    # ---- düzeltme turu 1 ----
+    def test_hep_gizliyken_yok_sayilir(self):
+        ad = arac_adimlari("shell", {"command": "dir C:\\Windows"}) + \
+            arac_adimlari("shell", {"command": "dir C:\\Windows"}, tid="t2")
+        self.tur(ad)
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_izin")))
+        iz = self.bul("ajan_izin")[0]
+        self.assertTrue(iz["hep_gizli"])
+        self.y.izin_cevapla(iz["istek_id"], "hep")
+        self.assertTrue(self.bekle(lambda: len(self.bul("ajan_izin")) == 2))
+        self.assertEqual(self.y._hep, {})
+        self.y.izin_cevapla(self.bul("ajan_izin")[1]["istek_id"], "ret")
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_tur_bitti")))
+
+    def test_hep_sohbetler_arasi_gecmez(self):
+        ad = arac_adimlari("shell", {"command": "dotnet build"}) + \
+            arac_adimlari("shell", {"command": "dotnet build"}, tid="t2", sid="s2") + \
+            arac_adimlari("shell", {"command": "dotnet test"}, tid="t3")
+        self.baslat({"prompt": ad})
+        self.y.yeni()
+        self.y.yeni()
+        self.y.gonder(1, "x")
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_izin")))
+        self.y.izin_cevapla(self.bul("ajan_izin")[0]["istek_id"], "hep")
+        self.assertTrue(self.bekle(lambda: len(self.bul("ajan_izin")) == 2))
+        self.assertEqual(self.bul("ajan_izin")[1]["no"], 2)   # sohbet 2'de hep geçmedi
+        self.y.izin_cevapla(self.bul("ajan_izin")[1]["istek_id"], "ret")
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_tur_bitti")))
+        self.assertEqual([k["karar"] for k in self.bul("ajan_karar")][-1], "otomatik_kabul")  # sohbet 1'de geçti
+
+    def test_bos_arac_adi_asla_otomatik_kabul_olmaz(self):
+        ad = arac_adimlari("", {"command": "dotnet build"}, baslik="") + \
+            arac_adimlari("", {"command": "dotnet build"}, baslik="", tid="t2")
+        self.tur(ad)
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_izin")))
+        iz = self.bul("ajan_izin")[0]
+        self.assertTrue(iz["hep_gizli"])
+        self.y.izin_cevapla(iz["istek_id"], "hep")
+        self.assertTrue(self.bekle(lambda: len(self.bul("ajan_izin")) == 2))
+        self.assertEqual(self.y._hep, {})
+        self.y.durdur()
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_tur_bitti")))
+
+    def test_durdur_sonrasi_istek_iptal(self):
+        ad = arac_adimlari("shell", {"command": "dotnet build"}) + \
+            arac_adimlari("shell", {"command": "dotnet test"}, tid="t2")
+        self.tur(ad)
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_izin")))
+        self.y.durdur()
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_tur_bitti")))
+        self.assertEqual(len(self.bul("ajan_izin")), 1)
+        self.assertEqual([k["karar"] for k in self.bul("ajan_karar")], ["iptal", "iptal"])
+        self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "cancelled")
+        self.assertFalse(self.y.izin_bekliyor())
+
+    def test_tur_biterken_acik_izin_iptal(self):
+        self.tur(arac_adimlari("shell", {"command": "dotnet build"}, bekleme=False))
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_tur_bitti")))
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_karar")))
+        self.assertEqual(self.bul("ajan_karar")[0]["karar"], "iptal")
+        self.assertFalse(self.y.izin_bekliyor())
+
+    def test_bilinmeyen_oturum_reject(self):
+        self.tur(arac_adimlari("shell", {"command": "dotnet build"}, sid="zzz"))
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_tur_bitti")))
+        self.assertEqual(self.bul("ajan_izin"), [])
+        self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "reject_once")
+
+    def test_secenek_yoksa_cancelled(self):
+        ad = arac_adimlari("shell", {"command": "dotnet build"})
+        ad[1]["izin"]["options"] = [{"optionId": "x", "kind": "allow_always"}]
+        self.tur(ad)
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_izin")))
+        self.y.izin_cevapla(self.bul("ajan_izin")[0]["istek_id"], "kabul")
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_tur_bitti")))
+        self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "cancelled")
+
+    def test_eski_veya_yanlis_token(self):
+        self.tur(arac_adimlari("shell", {"command": "dotnet build"}))
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_izin")))
+        iz = self.bul("ajan_izin")[0]
+        self.assertFalse(self.y.izin_cevapla("izin-uuid-1", "hep"))
+        self.assertFalse(self.y.izin_cevapla(iz["istek_id"], "hep", no=2))
+        self.assertEqual(self.y._hep, {})
+        self.assertTrue(self.y.izin_bekliyor())
+        self.assertTrue(self.y.izin_cevapla(iz["istek_id"], "ret", no=1))
+        self.assertFalse(self.y.izin_cevapla(iz["istek_id"], "hep"))
+        self.assertEqual(self.y._hep, {})
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_tur_bitti")))
+
+    def test_goose_yok(self):
+        eski = ajan.goose_bul
+        ajan.goose_bul = lambda ayarlar: None
+        self.addCleanup(setattr, ajan, "goose_bul", eski)
+        self.y.baslat(self.tmp, "http://127.0.0.1:1", "m", 4096)
+        b = self.y.bilgi()
+        self.assertEqual(b["durum"], "hata")
+        self.assertIn("goose.exe", b["hata"])
+        self.assertEqual(self.bul("ajan_durum")[-1]["durum"], "hata")
+
+    def test_initialize_hatasi(self):
+        self.y.baslat(self.tmp, "http://127.0.0.1:1", "m", 4096, komut=[sys.executable, "-c", "pass"])
+        self.assertEqual(self.y.bilgi()["durum"], "hata")
+        self.assertTrue(self.y.bilgi()["hata"])
+        with self.assertRaises(RuntimeError):
+            self.y.yeni()
+
+    def test_sohbetler_json_es_zamanli(self):
+        self.baslat()
+        self.y.yeni()
+        hatalar = []
+
+        def yaz(n):
+            try:
+                for _ in range(10):
+                    self.y._sohbetler_kaydet()
+            except Exception as e:
+                hatalar.append(e)
+        ts = [threading.Thread(target=yaz, args=(n,)) for n in range(20)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        self.assertEqual(hatalar, [])
+        yol = self.tmp / "Goose"
+        self.assertEqual(len(json.loads((yol / "sohbetler.json").read_text(encoding="utf-8"))), 1)
+        self.assertEqual([f for f in os.listdir(yol) if f.endswith(".tmp")], [])
+
+    def test_bozuk_dizin_yedeklenir_ve_numara_tekrarlanmaz(self):
+        g = self.tmp / "Goose"
+        (g / "Sohbet 5").mkdir(parents=True)
+        (g / "sohbetler.json").write_text("{bozuk", encoding="utf-8")
+        self.baslat()
+        self.assertEqual(self.y.sohbetler(), [])
+        self.assertTrue([f for f in os.listdir(g) if f.startswith("sohbetler.json.bozuk-")])
+        self.assertEqual(self.y.yeni()["no"], 6)
+
+    def test_gonder_yuklenmemis_oturumu_yukler(self):
+        self.baslat({"prompt": []})
+        self.y.yeni()
+        self.yeniden()
+        self.y.baslat(self.tmp, "http://127.0.0.1:1", "m", 4096, komut=[sys.executable, SAHTE])
+        self.y.gonder(1, "selam")
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_tur_bitti")))
+        self.assertEqual(self.bul("ajan_tur_bitti")[0]["stopReason"], "end_turn")
+
+    def test_yukleme_hatasi_acik_mesaj(self):
+        self.baslat({"prompt": [], "yukle_hata": True})
+        self.y.yeni()
+        self.yeniden()
+        self.y.baslat(self.tmp, "http://127.0.0.1:1", "m", 4096, komut=[sys.executable, SAHTE])
+        with self.assertRaises(RuntimeError) as c:
+            self.y.ac(1)
+        self.assertIn("yüklenemedi", str(c.exception))
+        self.assertIn("oturum yok", self.bul("ajan_durum")[-1]["hata"])
+        self.assertEqual(len(self.y.sohbetler()), 1)
+        self.assertEqual(self.y.bilgi()["durum"], "bagli")
+
+    def test_replay_kayit_yazmaz(self):
+        self.test_ac_replay_gonderilmez()
+        self.assertEqual(self.y.gecmis(1), [])
+
+    def test_kapat_durum_yayinlar(self):
+        self.baslat()
+        self.y.kapat()
+        self.assertEqual(self.bul("ajan_durum")[-1]["durum"], "durdu")
 
 
 if __name__ == "__main__":

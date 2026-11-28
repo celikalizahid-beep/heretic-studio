@@ -175,6 +175,105 @@ class BekciTestleri(unittest.TestCase):
         self.assertEqual(self.yaz({"path": "..\\x"}, hep={"write"}).tur, "ret")
         self.assertEqual(self.yaz({"path": "a.txt"}, hep={"write"}).tur, "kabul")
 
+    # --- güvenlik turu 1: atlatmalar (hep_kabul={arac} iken asla "kabul" olmamalı) ---
+    def guvenli(self, arac, girdi, ret_beklenen=None):
+        r = ajan.degerlendir(arac, girdi, self.T, self.K, {arac})
+        self.assertNotEqual(r.tur, "kabul", (arac, girdi))
+        if ret_beklenen is True:
+            self.assertEqual(r.tur, "ret", (arac, girdi))
+        elif ret_beklenen is False:
+            self.assertEqual(r.tur, "sor", (arac, girdi))
+            self.assertTrue(r.uyari, (arac, girdi))
+            self.assertIs(r.hep_gizli, True)
+        return r
+
+    def test_bozuk_girdi_asla_kabul_olmaz(self):
+        self.guvenli("shell", {"command": ["rm", "-rf", "x"]}, True)
+        self.guvenli("shell", "rm -rf x", True)
+        self.guvenli("shell", {"cmd": "rm -rf x"}, True)
+        self.guvenli("automation_script", {"script": "Remove-Item -Recurse x"}, True)
+        self.guvenli("shell", {"command": {"a": ["del", "x"]}}, True)
+        self.guvenli("shell", None, False)
+        self.guvenli("shell", "dotnet build", False)
+        self.guvenli("shell", {"command": None}, False)
+        self.guvenli("shell", {"command": 123}, False)
+        self.guvenli("shell", {}, False)
+        # liste biçimli zararsız komut normal işlenir
+        r = ajan.degerlendir("shell", {"command": ["dotnet", "build"]}, self.T, self.K, {"shell"})
+        self.assertEqual(r.tur, "kabul")
+
+    def test_kabuk_kacislari(self):
+        for komut in ["^d^e^l a.txt", "d^el a.txt", "`r`m x", "Re`move-Item x", 'R""m x',
+                      "R''m x", 'd"e"l a', "powershell -enc UgBlAA==", "powershell -EncodedCommand UgBl",
+                      "pwsh -ec UgBl"]:
+            with self.subTest(komut=komut):
+                self.guvenli("shell", {"command": komut}, True)
+
+    def test_yeni_kara_liste_desenleri(self):
+        for komut in ["git push -f origin main", "git push origin +main", "git push origin main --force",
+                      "git -C . clean -fdx", "git reset --hard",
+                      "python -c \"import os;os.removedirs('a')\"",
+                      "python -c \"from pathlib import Path;Path('a').rmdir()\"",
+                      "[IO.File]::Delete('a')", "[IO.Directory]::Delete('d',$true)",
+                      "Get-ChildItem | % { $_.Delete() }", "robocopy empty . /MIR",
+                      "robocopy a b /PURGE", "Restart-Computer", "Stop-Computer", "Clear-Content a.cs"]:
+            with self.subTest(komut=komut):
+                self.guvenli("shell", {"command": komut}, True)
+
+    def test_mutlak_yol_kacaklari_uyari(self):
+        T = str(self.T)
+        for komut in ["echo x > \\Windows\\x.txt", "copy a \\Users\\Public\\", "cd \\ && echo x > a.txt",
+                      "cd \\", "copy a.txt D:", "cd /d D: && echo x > a.txt", "cd.. & echo x > a.txt",
+                      "cd ..", "echo x > $HOME\\x.txt", "echo x > ${env:USERPROFILE}\\x.txt",
+                      "Move-Item x $env:TEMP", "Set-ItemProperty HKCU:\\Software\\x -Name a -Value 1",
+                      "dir HKLM:\\", "dir Env:", "^d^i^r C:\\Users",
+                      'echo x > "%s - Kopya\\a.txt"' % T, 'echo x > "%s.bak\\a.txt"' % T,
+                      'echo x > "%sx\\a.txt"' % T]:
+            with self.subTest(komut=komut):
+                self.guvenli("shell", {"command": komut}, False)
+
+    def test_kardes_klasor_ve_ici_yollar(self):
+        T = str(self.T)
+        self.assertTrue(ajan.komutta_disari_yol('type "%s - Kopya\\a.txt"' % T, self.T))
+        self.assertTrue(ajan.komutta_disari_yol('type "%s.bak\\a.txt"' % T, self.T))
+        self.assertFalse(ajan.komutta_disari_yol('type "%s\\a.txt"' % T, self.T))
+        self.assertFalse(ajan.komutta_disari_yol('cd "%s"' % T, self.T))
+        self.assertFalse(ajan.komutta_disari_yol('type "%s\\sub\\..\\a.txt"' % T, self.T))
+        self.assertTrue(ajan.komutta_disari_yol('type "%s\\..\\a.txt"' % T, self.T))
+
+    def test_yazma_araci_yol_belirsiz_asla_kabul_olmaz(self):
+        for girdi in [{"filename": "..\\x"}, {"file": "..\\x"}, {"path": ["..\\x"]}, {"path": None},
+                      {"content": "x"}, {}]:
+            with self.subTest(girdi=girdi):
+                self.guvenli("write", girdi, False)
+        for arac in ["create_file", "save", "apply_patch", "developer__text_editor", "str_replace"]:
+            with self.subTest(arac=arac):
+                self.guvenli(arac, {"path": "..\\x"}, True)
+        self.assertEqual(self.yaz({"path": "D:x.txt"}).tur, "ret")
+        self.assertEqual(self.yaz({"path": "a.txt:..\\..\\x"}).tur, "ret")
+
+    def test_gecersiz_regex_kaydedilir_varsayilanlar_kalir(self):
+        yol = self.tmp / "g.json"
+        yol.write_text(json.dumps({"kara_liste": ["(acik", "zarar"]}), encoding="utf-8")
+        k = ajan.kurallari_oku(yol)
+        self.assertEqual(k["gecersiz_desenler"], ["(acik"])
+        self.assertIn("zarar", k["kara_liste"])
+        for d in ajan.VARSAYILAN_KURALLAR["kara_liste"]:
+            self.assertIn(d, k["kara_liste"])
+        # doğrudan verilen geçersiz desen varsayılanları devre dışı bırakmaz
+        k2 = {"kara_liste": ["(acik"], "hep_kabul_yasak_araclar": []}
+        self.assertEqual(ajan.degerlendir("shell", {"command": "del a"}, self.T, k2, set()).tur, "ret")
+
+    def test_yanlis_pozitif_yeni_kurallarla_da_yok(self):
+        for komut in ["dotnet format", "npm run format", "dotnet build", "git status", "type readme.md",
+                      "echo model > a.txt", "dotnet new console -n Sayac", "cd Sayac && dotnet run",
+                      "git commit -m \"confirm order\"", "dotnet build -p:Configuration=Release",
+                      "dotnet add package Microsoft.Extensions.Logging", "git push origin main",
+                      "dotnet test --no-build", 'cd "%s"' % self.T]:
+            with self.subTest(komut=komut):
+                r = self.shell(komut)
+                self.assertEqual((r.tur, r.uyari), ("sor", None))
+
     def test_eksik_girdi_cokmez(self):
         self.assertEqual(ajan.degerlendir("shell", {}, self.T, self.K, set()).tur, "sor")
         self.assertEqual(ajan.degerlendir("write", {}, self.T, self.K, set()).tur, "sor")

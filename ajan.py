@@ -2,6 +2,7 @@
 
 Yalnızca stdlib. Bu dosya birkaç bölümden oluşur; her bölüm başlığıyla ayrılır.
 """
+import functools
 import json
 import os
 import re
@@ -21,14 +22,19 @@ VARSAYILAN_KURALLAR = {
         r"format\s+[a-z]:", r"format-volume", r"clear-disk", r"initialize-disk",
         r"diskpart", r"reg(\.exe)?\s+delete", r"remove-itemproperty",
         r"cipher\s+/w", r"takeown", r"icacls",
-        r"shutil\.rmtree", r"os\.(remove|unlink|rmdir)", r"\.unlink\(",
-        r"rimraf", r"git\s+clean", r"git\s+push\s+.*--force",
+        r"shutil\.rmtree", r"os\.(remove|unlink|rmdir|removedirs)", r"\.unlink\(", r"\.rmdir\(",
+        r"rimraf", r"git\s+(-C\s+\S+\s+)?clean", r"git\s+reset\s+--hard",
+        r"git\s+push\b.*(\s-f\b|--force|\s\+).*",
         r"set-executionpolicy", r"shutdown", r"bcdedit", r"vssadmin",
+        r"\[IO\.(File|Directory)\]::Delete", r"\.Delete\(", r"robocopy\b.*/(MIR|PURGE)",
+        r"restart-computer", r"stop-computer", r"clear-content",
+        r"-enc(odedcommand)?", r"-ec",
     ],
     "hep_kabul_yasak_araclar": [],
 }
 
-YAZMA_ARACLARI = {"write", "edit", "str_replace", "text_editor"}
+YAZMA_ARACLARI = {"write", "edit", "str_replace", "text_editor", "create_file", "save", "apply_patch"}
+_YAZMA_PARCALARI = ("write", "edit", "save", "create_file", "patch")
 _YOL_ANAHTARLARI = ("path", "file_path", "filepath", "target_file")
 _ICERIK_ANAHTARLARI = ("content", "file_text", "new_string", "new_str", "text")
 
@@ -42,7 +48,10 @@ class Karar:
 
 
 def kurallari_oku(yol: Path) -> dict:
-    """Kural dosyasını okur; yoksa varsayılanı yazar. Bozuksa varsayılanı döner."""
+    """Kural dosyasını okur; yoksa varsayılanı yazar. Bozuksa varsayılanı döner.
+
+    Geçersiz regex varsa kayıt altına alınır ("gecersiz_desenler") ve varsayılanlar
+    kara listeye eklenir (sessizce atılmaz)."""
     yol = Path(yol)
     varsayilan = {k: list(v) for k, v in VARSAYILAN_KURALLAR.items()}
     if not yol.exists():
@@ -62,14 +71,21 @@ def kurallari_oku(yol: Path) -> dict:
         return varsayilan
     kara = veri.get("kara_liste")
     yasak = veri.get("hep_kabul_yasak_araclar")
-    return {
+    sonuc = {
         "kara_liste": [str(s) for s in kara] if isinstance(kara, list) else varsayilan["kara_liste"],
         "hep_kabul_yasak_araclar": [str(s).lower() for s in yasak] if isinstance(yasak, list) else [],
     }
+    gecersiz = [d for d in sonuc["kara_liste"] if _desen_derle(d) is None]
+    if gecersiz:
+        gecerli = [d for d in sonuc["kara_liste"] if d not in gecersiz]
+        sonuc["gecersiz_desenler"] = gecersiz
+        sonuc["kara_liste"] = gecerli + [d for d in varsayilan["kara_liste"] if d not in gecerli]
+    return sonuc
 
 
+@functools.lru_cache(maxsize=None)
 def _desen_derle(desen: str):
-    """Belirteç sınırı ekler: ('(?<![\\w.-])' önde, '(?![\\w-])' sonda)."""
+    """Belirteç sınırı ekler: ('(?<![\\w.-])' önde, '(?![\\w-])' sonda). Geçersizse None."""
     onek = "" if desen.startswith("\\.") else r"(?<![\w.-])"
     sonek = "" if desen.endswith("\\(") else r"(?![\w-])"
     try:
@@ -78,13 +94,21 @@ def _desen_derle(desen: str):
         return None
 
 
+def _normalize(metin: str) -> str:
+    """Kabuk kaçışlarını (^ ` ve tırnaklar) kaldırır: ^d^e^l, `r`m, R""m -> del, rm, Rm."""
+    return re.sub(r"[\^`\"']", "", metin)
+
+
 def _kara_liste_eslesmesi(metin: str, kurallar: dict) -> "str | None":
-    for desen in kurallar.get("kara_liste", []):
-        rx = _desen_derle(desen)
-        if rx is not None:
-            m = rx.search(metin)
-            if m:
-                return m.group(0).strip()
+    derlenmis = [_desen_derle(d) for d in kurallar.get("kara_liste", [])]
+    if any(r is None for r in derlenmis):  # geçersiz desen: varsayılanlar da devrede kalsın
+        derlenmis += [_desen_derle(d) for d in VARSAYILAN_KURALLAR["kara_liste"]]
+    for taranan in (metin, _normalize(metin)):
+        for rx in derlenmis:
+            if rx is not None:
+                m = rx.search(taranan)
+                if m:
+                    return m.group(0).strip()
     return None
 
 
@@ -94,7 +118,10 @@ def yol_icinde_mi(yol: str, cwd: Path) -> bool:
         p = os.path.expanduser(os.path.expandvars(str(yol).strip().strip("\"'")))
         if "%" in p or "$env:" in p.lower():  # açılamayan değişken
             return False
-        if not p:
+        drive, rest = os.path.splitdrive(p)
+        if not p or ":" in rest:  # boş / akış (ADS) yolu
+            return False
+        if drive and rest[:1] not in ("\\", "/"):  # sürücüye göreli: D:x
             return False
         pp = Path(p)
         if not pp.is_absolute():
@@ -107,78 +134,130 @@ def yol_icinde_mi(yol: str, cwd: Path) -> bool:
 
 
 _DRIVE_RX = re.compile(r"(?<![\w])[A-Za-z]:[\\/]\S*")
+_DRIVE_BARE_RX = re.compile(r"(?<![\w/-])[A-Za-z]:(?![\\/])")
+_PROVIDER_RX = re.compile(r"(?<![\w$])(?:hkcu|hklm|hkcr|hku|hkcc|env|cert|function|alias|variable|wsman):",
+                          re.IGNORECASE)
+_PS_DEGISKEN_RX = re.compile(r"\$\{?(?:env:|home\b|profile\b|pshome\b|pwd\b)", re.IGNORECASE)
 _TOKEN_RX = re.compile(r"""[^\s"'<>|&;,()=]+""")
+_ISARET_RX = re.compile(r"\.\.(?:[\\/]|$)")
 
 
 def _cwd_ifadelerini_cikar(komut: str, cwd: Path) -> str:
+    # cwd yalnızca bir yol ayracı, tırnak, ayraç karakteri veya sonla bitiyorsa çıkarılır;
+    # "<cwd> - Kopya" ya da "<cwd>.bak" gibi kardeş klasörler bu yüzden görünür kalır.
     for s in {str(cwd), str(Path(cwd).resolve())}:
         parcalar = [re.escape(p) for p in re.split(r"[\\/]", s)]
-        rx = r"[\\/]".join(parcalar) + r"(?![\w-])"
+        rx = r"[\\/]".join(parcalar) + r"""(?=[\\/"';|&)]|$)"""
         komut = re.sub(rx, ".", komut, flags=re.IGNORECASE)
     return komut
 
 
-def komutta_disari_yol(komut: str, cwd: Path) -> bool:
-    """Komuttaki bir yol belirteci cwd dışını gösteriyorsa True."""
+def _disari_mi(komut: str, cwd: Path) -> bool:
     komut = _cwd_ifadelerini_cikar(komut, cwd)
-    for tok in _TOKEN_RX.findall(komut):
+    if _PS_DEGISKEN_RX.search(komut) or _PROVIDER_RX.search(komut):
+        return True
+    for m in _TOKEN_RX.finditer(komut):
+        tok = m.group(0)
+        sonraki = komut[m.end():m.end() + 1]
+        if _DRIVE_BARE_RX.search(tok):
+            return True
+        if re.search(r"%[A-Za-z_]\w*%", tok):
+            return True
+        if tok.startswith("\\\\") or tok.startswith("//"):
+            return True
+        if tok.startswith("\\"):  # kök-göreli: \Windows\x, cd \
+            if tok == "\\" and sonraki in ("\"", "'"):
+                continue  # kaçışlı tırnak
+            return True
+        if tok.startswith("/") and (len(tok) > 3 or "/" in tok[1:]):
+            return True
         aday = None
-        m = _DRIVE_RX.search(tok)
-        if m:
-            aday = tok[m.start():]
-        elif tok.startswith("\\\\") or tok.startswith("//"):
-            aday = tok
+        d = _DRIVE_RX.search(tok)
+        if d:
+            aday = tok[d.start():]
         elif tok == "~" or tok.startswith("~\\") or tok.startswith("~/"):
             aday = tok
-        elif "$env:" in tok.lower() or re.search(r"%[A-Za-z_]\w*%", tok):
-            return True
-        elif ".." in re.split(r"[\\/]", tok):
+        elif _ISARET_RX.search(tok):
+            if re.fullmatch(r"[A-Za-z]+\.\.", tok):  # cd..
+                return True
             aday = tok
-        if aday is None:
-            continue
-        if aday.startswith("\\\\") or aday.startswith("//"):
-            return True
-        if not yol_icinde_mi(aday, cwd):
+        if aday is not None and not yol_icinde_mi(aday, cwd):
             return True
     return False
 
 
+def komutta_disari_yol(komut: str, cwd: Path) -> bool:
+    """Komuttaki bir yol belirteci cwd dışını gösteriyorsa True."""
+    komut = str(komut)
+    return _disari_mi(komut, cwd) or _disari_mi(_normalize(komut), cwd)
+
+
 def _yazma_araci_mi(arac: str) -> bool:
-    return arac in YAZMA_ARACLARI or "write" in arac or "edit" in arac
+    return arac in YAZMA_ARACLARI or any(p in arac for p in _YAZMA_PARCALARI)
 
 
-def _metin(girdi: dict, anahtarlar) -> str:
-    return "\n".join(str(girdi[k]) for k in anahtarlar if isinstance(girdi.get(k), (str, int, float)))
+def _metinler(obj, derinlik=0) -> list:
+    """Bir girdideki tüm metinleri (iç içe liste/sözlük dahil) düzleştirir."""
+    if derinlik > 8 or obj is None or isinstance(obj, bool):
+        return []
+    if isinstance(obj, str):
+        return [obj]
+    if isinstance(obj, (int, float)):
+        return [str(obj)]
+    if isinstance(obj, dict):
+        return [t for v in obj.values() for t in _metinler(v, derinlik + 1)]
+    if isinstance(obj, (list, tuple)):
+        return [t for v in obj for t in _metinler(v, derinlik + 1)]
+    return []
+
+
+def _birlestir(obj) -> str:
+    return " ".join(_metinler(obj))
 
 
 def degerlendir(arac: str, girdi: dict, cwd: Path, kurallar: dict, hep_kabul: set) -> Karar:
     """Tasarım §7.4 adım 2-6 sırası."""
     arac = (arac or "").lower()
-    girdi = girdi if isinstance(girdi, dict) else {}
-    komut = girdi.get("command")
-    komut = komut if isinstance(komut, str) else ""
+    yazma = _yazma_araci_mi(arac)
 
-    # 2. Kara liste (komut)
+    # Beklenmeyen girdi türü: yine de taranır, ama asla "kabul" olmaz.
+    if not isinstance(girdi, dict):
+        es = _kara_liste_eslesmesi(_birlestir(girdi), kurallar)
+        if es:
+            return Karar("ret", f"yasaklı komut ({es})")
+        return Karar("sor", "", "Beklenmeyen girdi biçimi", True)
+
+    # 2. Taranacak komut metni: yazma araçlarında yalnız "command"; diğerlerinde her metin
+    # (cmd/script/code gibi anahtarlar da kapsansın; komut liste olabilir).
+    komut = _birlestir(girdi.get("command")) if yazma else _birlestir(girdi)
+    uyarilar = []
     if komut:
         es = _kara_liste_eslesmesi(komut, kurallar)
         if es:
             return Karar("ret", f"yasaklı komut ({es})")
-
-    yazma = _yazma_araci_mi(arac)
-    uyarilar = []
+    elif not yazma:
+        uyarilar.append("Girdi okunamadı")
+    cmd = girdi.get("command")
+    if not yazma and "command" in girdi and not (
+            isinstance(cmd, str) or (isinstance(cmd, list) and all(isinstance(c, str) for c in cmd))):
+        uyarilar.append("Komut biçimi beklenmedik")
 
     # 3. Klasör sınırı
     if yazma:
-        for k in _YOL_ANAHTARLARI:
-            yol = girdi.get(k)
-            if isinstance(yol, str) and yol.strip() and not yol_icinde_mi(yol, cwd):
+        yollar = [girdi.get(k) for k in _YOL_ANAHTARLARI if k in girdi]
+        gecerli = [y for y in yollar if isinstance(y, str) and y.strip()]
+        for yol in gecerli:
+            if not yol_icinde_mi(yol, cwd):
                 return Karar("ret", "sohbet klasörü dışına yazma")
+        if not gecerli or len(gecerli) != len(yollar):
+            uyarilar.append("Yazılacak yol anlaşılamadı")
     if komut and komutta_disari_yol(komut, cwd):
         uyarilar.append("Klasör dışına erişiyor")
 
     # 4. Yazılan içerik taraması
     if yazma:
-        es = _kara_liste_eslesmesi(_metin(girdi, _ICERIK_ANAHTARLARI), kurallar)
+        icerik = _birlestir({k: girdi[k] for k in _ICERIK_ANAHTARLARI if k in girdi})
+        es = _kara_liste_eslesmesi(icerik, kurallar)
         if es:
             uyarilar.append(f"Yazılan içerikte tehlikeli ifade var ({es})")
 

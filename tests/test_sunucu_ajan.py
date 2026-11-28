@@ -1,0 +1,411 @@
+import http.client
+import json
+import shutil
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+import motor
+import sunucu
+
+MOTOR_ACIK = "Yerel motor ekran kartını kullanıyor. Önce Ajan sekmesinden motoru kapatın."
+
+
+class SahteMotor:
+    def __init__(self, aktif=False, durum="kapali"):
+        self._aktif, self.durum = aktif, durum
+        self.cagrilar = []
+        self.url = "http://127.0.0.1:9"
+
+    def aktif(self):
+        return self._aktif
+
+    def bilgi(self):
+        return {"durum": self.durum, "model": "m", "yol": "m.gguf", "port": 9, "baglam": 1000,
+                "cpu_moe": 3, "hiz": None, "hata": ""}
+
+    def baslat(self, gguf, baglam, cpu_moe):
+        self.cagrilar.append(("baslat", str(gguf), baglam, cpu_moe))
+
+    def kapat(self):
+        self.cagrilar.append(("kapat",))
+
+
+class SahteAjan:
+    def __init__(self):
+        self.cagrilar = []
+        self.bitti = threading.Event()
+        self.izin_sonuc = False
+
+    def baslat(self, *a, **k):
+        self.cagrilar.append(("baslat", a, k))
+        self.bitti.set()
+
+    def kapat(self):
+        self.cagrilar.append(("kapat",))
+
+    def bilgi(self):
+        return {"durum": "durdu", "aktif_no": None, "tur": None, "bekleyen": [], "kullanim": {}, "hata": ""}
+
+    def tur_suruyor(self):
+        return False
+
+    def izin_bekliyor(self):
+        return False
+
+    def sohbetler(self):
+        return [{"no": 1, "ad": "Sohbet 1"}]
+
+    def gecmis(self, no):
+        return [{"tip": "kullanici", "metin": "a", "no": no}]
+
+    def izin_cevapla(self, istek_id, karar, no=None):
+        self.cagrilar.append(("izin", istek_id, karar, no))
+        return self.izin_sonuc
+
+    def durdur(self):
+        self.cagrilar.append(("durdur",))
+
+    def gonder(self, no, metin):
+        self.cagrilar.append(("gonder", no, metin))
+
+
+class _Sunucu(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):  # istemci bağlantı kapatma gürültüsü
+        pass
+
+
+class SunucuTemel(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = _Sunucu(("127.0.0.1", 0), sunucu.Handler)
+        cls.srv.daemon_threads = True
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="sunucu_ajan_"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        for ad in ("AYARLAR", "MOTOR", "AJAN", "JOB", "CHAT"):
+            p = mock.patch.object(sunucu, ad, getattr(sunucu, ad))
+            p.start()
+            self.addCleanup(p.stop)
+        sunucu.AYARLAR = dict(sunucu.AYARLAR, klasor=str(self.tmp))
+        sunucu.MOTOR = SahteMotor()
+        sunucu.AJAN = SahteAjan()
+        sunucu.JOB = None
+
+    def istek(self, yontem, yol, govde=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            data = json.dumps(govde).encode("utf-8") if govde is not None else None
+            c.request(yontem, yol, body=data, headers={"Content-Type": "application/json"} if data else {})
+            r = c.getresponse()
+            return r.status, json.loads(r.read().decode("utf-8"))
+        finally:
+            c.close()
+
+    def get(self, yol):
+        return self.istek("GET", yol)
+
+    def post(self, yol, govde=None):
+        return self.istek("POST", yol, govde or {})
+
+
+class SahteIs:
+    kind = "yeni"
+
+    def running(self):
+        return True
+
+
+class DurumVeModeller(SunucuTemel):
+    def test_motor_ve_nowindow_motor_modulunden(self):
+        self.assertIs(sunucu.NO_WINDOW, motor.NO_WINDOW)
+        self.assertIs(sunucu.surec_agacini_kapat, motor.surec_agacini_kapat)
+
+    def test_durum_yeni_anahtarlar(self):
+        kod, d = self.get("/api/durum")
+        self.assertEqual(kod, 200)
+        for k in ("motor", "ajan", "motor_surum", "goose"):
+            self.assertIn(k, d)
+        self.assertEqual(d["ajan"]["durum"], "durdu")
+
+    def test_modelleri_tara_gguf(self):
+        (self.tmp / "x.gguf").write_bytes(b"0" * 10)
+        (self.tmp / "alt").mkdir()
+        (self.tmp / "alt" / "y.GGUF").write_bytes(b"0")
+        liste = sunucu.modelleri_tara(self.tmp)
+        gguf = {m["ad"]: m for m in liste if m.get("tur") == "gguf"}
+        self.assertIn("x.gguf", gguf)
+        self.assertIn("y.GGUF", gguf)
+        self.assertEqual(gguf["x.gguf"]["yol"], str(self.tmp / "x.gguf"))
+        self.assertEqual(gguf["x.gguf"]["ayar"]["baglam"], motor.VARSAYILAN_BAGLAM)
+
+    def test_modelleri_tara_kayitli_gguf(self):
+        dis = Path(tempfile.mkdtemp(prefix="gguf_dis_"))
+        self.addCleanup(shutil.rmtree, dis, ignore_errors=True)
+        g = dis / "z.gguf"
+        g.write_bytes(b"0")
+        sunucu.proje_yaz(self.tmp, {"modeller": [str(g)]})
+        liste = [m for m in sunucu.modelleri_tara(self.tmp) if m.get("tur") == "gguf"]
+        self.assertEqual(len(liste), 1)
+        self.assertTrue(liste[0]["kayitli"])
+
+    def test_model_ekle_gguf(self):
+        g = self.tmp / "k.gguf"
+        g.write_bytes(b"0")
+        kod, d = self.post("/api/model-ekle", {"yol": str(g)})
+        self.assertEqual(kod, 200)
+        self.assertIn(str(g), sunucu.proje_oku(self.tmp)["modeller"])
+        kod, d = self.post("/api/model-ekle", {"yol": str(self.tmp / "yok.gguf")})
+        self.assertEqual(kod, 400)
+
+    def test_bekci_mesgul(self):
+        self.assertFalse(sunucu.bekci_mesgul())
+        sunucu.AJAN.tur_suruyor = lambda: True
+        self.assertTrue(sunucu.bekci_mesgul())
+        sunucu.AJAN.tur_suruyor = lambda: False
+        sunucu.AJAN.izin_bekliyor = lambda: True
+        self.assertTrue(sunucu.bekci_mesgul())
+        sunucu.AJAN.izin_bekliyor = lambda: False
+        self.assertTrue(sunucu.KURULUM_KILIDI.acquire(False))
+        try:
+            self.assertTrue(sunucu.bekci_mesgul())
+        finally:
+            sunucu.KURULUM_KILIDI.release()
+
+    def test_temizle_motor_ve_ajani_kapatir(self):
+        sunucu.CHAT = mock.Mock()
+        sunucu.temizle()
+        self.assertIn(("kapat",), sunucu.AJAN.cagrilar)
+        self.assertIn(("kapat",), sunucu.MOTOR.cagrilar)
+
+
+class Cakismalar(SunucuTemel):
+    def test_sohbet_yukle_motor_acikken_409(self):
+        sunucu.MOTOR = SahteMotor(aktif=True, durum="hazir")
+        kod, d = self.post("/api/sohbet/yukle", {"yol": str(self.tmp)})
+        self.assertEqual(kod, 409)
+        self.assertEqual(d["hata"], MOTOR_ACIK)
+
+    def test_is_baslat_motor_acikken_409(self):
+        sunucu.MOTOR = SahteMotor(aktif=True, durum="hazir")
+        kod, d = self.post("/api/is/baslat", {"tur": "yeni", "model": "m"})
+        self.assertEqual(kod, 409)
+        self.assertEqual(d["hata"], MOTOR_ACIK)
+
+    def test_ajan_baslat_is_calisirken_409(self):
+        sunucu.JOB = SahteIs()
+        kod, d = self.post("/api/ajan/baslat")
+        self.assertEqual(kod, 409)
+        self.assertIn("hata", d)
+        self.assertEqual(sunucu.AJAN.cagrilar, [])
+
+    def test_motor_baslat_is_calisirken_409(self):
+        g = self.tmp / "a.gguf"
+        g.write_bytes(b"0")
+        sunucu.JOB = SahteIs()
+        kod, d = self.post("/api/motor/baslat", {"yol": str(g)})
+        self.assertEqual(kod, 409)
+        self.assertEqual(sunucu.MOTOR.cagrilar, [])
+
+    def test_ajan_ve_motor_baslat_sohbet_acikken_409(self):
+        g = self.tmp / "a.gguf"
+        g.write_bytes(b"0")
+        sunucu.CHAT = mock.Mock()
+        sunucu.CHAT.active.return_value = True
+        self.assertEqual(self.post("/api/ajan/baslat")[0], 409)
+        self.assertEqual(self.post("/api/motor/baslat", {"yol": str(g)})[0], 409)
+
+    def test_ajan_baslat_zaten_baslatiliyor_409(self):
+        with mock.patch.dict("os.environ", {"HS_SAHTE_ACP": "1"}):
+            self.assertTrue(sunucu.AJAN_BASLAT_KILIDI.acquire(False))
+            try:
+                kod, d = self.post("/api/ajan/baslat")
+            finally:
+                sunucu.AJAN_BASLAT_KILIDI.release()
+        self.assertEqual(kod, 409)
+
+    def test_motor_kur_motor_acikken_409(self):
+        sunucu.MOTOR = SahteMotor(aktif=True, durum="hazir")
+        self.assertEqual(self.post("/api/motor/kur", {"tur": "cuda12"})[0], 409)
+
+
+class AjanUcNoktalari(SunucuTemel):
+    def test_sahte_acp_motorsuz_baslar(self):
+        with mock.patch.dict("os.environ", {"HS_SAHTE_ACP": "1"}):
+            kod, d = self.post("/api/ajan/baslat")
+            self.assertEqual(kod, 200)
+            self.assertTrue(d["ok"])
+            self.assertTrue(sunucu.AJAN.bitti.wait(5))
+        _, a, k = sunucu.AJAN.cagrilar[0]
+        self.assertEqual(a[0], self.tmp)
+        self.assertEqual(a[1], "http://127.0.0.1:1")
+        self.assertEqual(k["komut"][0], sys.executable)
+        self.assertTrue(k["komut"][1].endswith("sahte_acp.py"))
+        self.assertEqual(sunucu.MOTOR.cagrilar, [])
+        # kilit iş parçacığı bitince bırakılır
+        for _ in range(50):
+            if not sunucu.AJAN_BASLAT_KILIDI.locked():
+                break
+            threading.Event().wait(0.05)
+        self.assertFalse(sunucu.AJAN_BASLAT_KILIDI.locked())
+
+    def test_ajan_baslat_motorsuz_gguf_yoksa_400(self):
+        with mock.patch.object(sunucu, "llama_server_yolu", return_value=Path("x.exe")):
+            kod, d = self.post("/api/ajan/baslat")
+        self.assertEqual(kod, 400)
+        self.assertIn("hata", d)
+
+    def test_ajan_baslat_motor_kurulu_degil_400(self):
+        (self.tmp / "a.gguf").write_bytes(b"0")
+        with mock.patch.object(sunucu, "llama_server_yolu", return_value=None):
+            kod, d = self.post("/api/ajan/baslat")
+        self.assertEqual(kod, 400)
+
+    def test_ajan_baslat_motoru_baslatip_baglar(self):
+        g = self.tmp / "model-x.gguf"
+        g.write_bytes(b"0")
+        m = SahteMotor()
+        m.baslat = lambda *a: (m.cagrilar.append(("baslat",) + a), setattr(m, "durum", "hazir"))
+        sunucu.MOTOR = m
+        with mock.patch.object(sunucu, "llama_server_yolu", return_value=Path("x.exe")):
+            kod, d = self.post("/api/ajan/baslat")
+            self.assertEqual(kod, 200)
+            self.assertTrue(sunucu.AJAN.bitti.wait(5))
+        self.assertEqual(m.cagrilar[0][1], str(g))
+        _, a, k = sunucu.AJAN.cagrilar[0]
+        self.assertEqual(a[1], m.url)
+        self.assertEqual(a[2], "m")
+        self.assertEqual(a[3], 1000)
+
+    def test_sohbetler_ve_gecmis(self):
+        kod, d = self.get("/api/ajan/sohbetler")
+        self.assertEqual((kod, d["sohbetler"][0]["no"]), (200, 1))
+        kod, d = self.get("/api/ajan/gecmis?no=1")
+        self.assertEqual((kod, d["gecmis"][0]["tip"]), (200, "kullanici"))
+        self.assertEqual(self.get("/api/ajan/gecmis?no=abc")[0], 400)
+
+    def test_izin(self):
+        kod, d = self.post("/api/ajan/izin", {"istek_id": "i1", "karar": "kabul"})
+        self.assertEqual(kod, 409)
+        self.assertIn("hata", d)
+        sunucu.AJAN.izin_sonuc = True
+        kod, d = self.post("/api/ajan/izin", {"istek_id": "i1", "karar": "hep", "no": 2})
+        self.assertEqual((kod, d), (200, {"ok": True}))
+        self.assertEqual(sunucu.AJAN.cagrilar[-1], ("izin", "i1", "hep", 2))
+        self.assertEqual(self.post("/api/ajan/izin", {"istek_id": "i1", "karar": "x"})[0], 400)
+
+    def test_gonder_dogrulama(self):
+        self.assertEqual(self.post("/api/ajan/gonder", {"no": 1, "metin": "  "})[0], 400)
+        self.assertEqual(self.post("/api/ajan/gonder", {"no": "a", "metin": "x"})[0], 400)
+        kod, d = self.post("/api/ajan/gonder", {"no": 1, "metin": "selam"})
+        self.assertEqual((kod, d), (200, {"ok": True}))
+        self.assertEqual(sunucu.AJAN.cagrilar[-1], ("gonder", 1, "selam"))
+
+    def test_gonder_tur_suruyor_409(self):
+        def hata(no, metin):
+            raise RuntimeError("tur sürüyor")
+        sunucu.AJAN.gonder = hata
+        self.assertEqual(self.post("/api/ajan/gonder", {"no": 1, "metin": "x"})[0], 409)
+
+    def test_durdur_kapat(self):
+        self.assertEqual(self.post("/api/ajan/durdur")[0], 200)
+        self.assertEqual(self.post("/api/ajan/kapat")[0], 200)
+        self.assertEqual([c[0] for c in sunucu.AJAN.cagrilar], ["durdur", "kapat"])
+
+
+class MotorUcNoktalari(SunucuTemel):
+    def test_baslat_ayari_kullanir(self):
+        g = self.tmp / "a.gguf"
+        g.write_bytes(b"0")
+        sunucu.proje_yaz(self.tmp, {"gguf_ayar": {str(g): {"baglam": 4096, "cpu_moe": 7}}})
+        kod, d = self.post("/api/motor/baslat", {"yol": str(g)})
+        self.assertEqual(kod, 200)
+        self.assertEqual(sunucu.MOTOR.cagrilar[-1], ("baslat", str(g), 4096, 7))
+        self.assertEqual(sunucu.proje_oku(self.tmp)["son_gguf"], str(g))
+
+    def test_baslat_gecersiz_yol(self):
+        self.assertEqual(self.post("/api/motor/baslat", {"yol": str(self.tmp / "yok.gguf")})[0], 400)
+        (self.tmp / "a.txt").write_text("x")
+        self.assertEqual(self.post("/api/motor/baslat", {"yol": str(self.tmp / "a.txt")})[0], 400)
+
+    def test_kapat_ajani_da_kapatir(self):
+        kod, _ = self.post("/api/motor/kapat")
+        self.assertEqual(kod, 200)
+        self.assertEqual(sunucu.AJAN.cagrilar[0], ("kapat",))
+        self.assertEqual(sunucu.MOTOR.cagrilar[0], ("kapat",))
+
+    def test_ayar_kaydeder(self):
+        g = str(self.tmp / "a.gguf")
+        kod, d = self.post("/api/motor/ayar", {"yol": g, "baglam": 8192, "cpu_moe": 12})
+        self.assertEqual(kod, 200)
+        self.assertEqual(sunucu.proje_oku(self.tmp)["gguf_ayar"][g], {"baglam": 8192, "cpu_moe": 12})
+        self.assertEqual(self.post("/api/motor/ayar", {"yol": g, "baglam": "abc"})[0], 400)
+        self.assertEqual(self.post("/api/motor/ayar", {"yol": g, "baglam": 10})[0], 400)
+
+    def test_kur_gecersiz_tur_400(self):
+        self.assertEqual(self.post("/api/motor/kur", {"tur": "yok"})[0], 400)
+
+    def test_kur_ilerleme_olaylari(self):
+        olaylar = []
+        bitti = threading.Event()
+
+        def sahte_kur(tur, ilerleme):
+            ilerleme({"asama": "indiriliyor", "dosya": "a.zip", "indirilen": 1, "toplam": 2})
+            return {"ok": True}
+
+        q = sunucu.BUS.subscribe()
+        self.addCleanup(sunucu.BUS.unsubscribe, q)
+        with mock.patch.object(sunucu, "motor_kur", sahte_kur):
+            kod, d = self.post("/api/motor/kur", {"tur": "cuda12"})
+            self.assertEqual((kod, d), (200, {"ok": True}))
+            for _ in range(100):
+                if not sunucu.KURULUM_KILIDI.locked():
+                    break
+                threading.Event().wait(0.05)
+        while not q.empty():
+            olaylar.append(q.get_nowait())
+        mi = [o for o in olaylar if o.get("type") == "motor_indirme"]
+        self.assertEqual(mi[0]["asama"], "indiriliyor")
+        self.assertEqual(mi[0]["indirilen"], 1)
+
+    def test_kur_hata_olayi(self):
+        def bozuk(tur, ilerleme):
+            raise OSError("ağ yok")
+
+        q = sunucu.BUS.subscribe()
+        self.addCleanup(sunucu.BUS.unsubscribe, q)
+        with mock.patch.object(sunucu, "motor_kur", bozuk):
+            self.assertEqual(self.post("/api/motor/kur", {"tur": "cuda12"})[0], 200)
+            for _ in range(100):
+                if not sunucu.KURULUM_KILIDI.locked():
+                    break
+                threading.Event().wait(0.05)
+        olaylar = []
+        while not q.empty():
+            olaylar.append(q.get_nowait())
+        son = [o for o in olaylar if o.get("type") == "motor_indirme"][-1]
+        self.assertEqual(son["asama"], "hata")
+        self.assertIn("ağ yok", son["hata"])
+
+    def test_kur_zaten_suruyor_409(self):
+        self.assertTrue(sunucu.KURULUM_KILIDI.acquire(False))
+        try:
+            self.assertEqual(self.post("/api/motor/kur", {"tur": "cuda12"})[0], 409)
+        finally:
+            sunucu.KURULUM_KILIDI.release()
+
+
+if __name__ == "__main__":
+    unittest.main()

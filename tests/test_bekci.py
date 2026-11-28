@@ -242,8 +242,10 @@ class BekciTestleri(unittest.TestCase):
         self.assertTrue(ajan.komutta_disari_yol('type "%s\\..\\a.txt"' % T, self.T))
 
     def test_yazma_araci_yol_belirsiz_asla_kabul_olmaz(self):
-        for girdi in [{"filename": "..\\x"}, {"file": "..\\x"}, {"path": ["..\\x"]}, {"path": None},
-                      {"content": "x"}, {}]:
+        for girdi in [{"filename": "..\\x"}, {"file": "..\\x"}, {"path": ["..\\x"]}]:
+            with self.subTest(girdi=girdi):
+                self.guvenli("write", girdi, True)
+        for girdi in [{"path": None}, {"content": "x"}, {}]:
             with self.subTest(girdi=girdi):
                 self.guvenli("write", girdi, False)
         for arac in ["create_file", "save", "apply_patch", "developer__text_editor", "str_replace"]:
@@ -346,6 +348,76 @@ class BekciTestleri(unittest.TestCase):
         r = self.guvenli("edit", {"path": "a.cs", "edits": [{"old": "a", "new": "shutil.rmtree('x')"}]}, False)
         self.assertIn("rmtree", r.uyari)
         self.hep_temiz("write", {"path": "Program.cs", "content": "var rnd = new Random();\nlist.Remove(1);"})
+
+    # --- güvenlik turu 3 ---
+    def test_yazma_her_derinlikte_yol_anahtarlari(self):
+        W = "C:\\Windows\\x"
+        for girdi in [{"dest": W}, {"file": "..\\x"}, {"output_path": "..\\x"}, {"to": "..\\x"},
+                      {"filename": "..\\x"}, {"files": [{"path": W, "content": "a"}]},
+                      {"files": [W]}, {"edits": [{"path": "..\\x", "new": "a"}]}, {"outDir": "..\\x"}]:
+            with self.subTest(girdi=girdi):
+                self.guvenli("write", dict(girdi, path="a.txt"), True)
+        for girdi in [{"path": "a.txt", "dest": "b.txt"}, {"path": "a.txt", "to": "sub\\b.txt"},
+                      {"path": "a.txt", "content": "Path: C:\\Windows"}]:
+            with self.subTest(girdi=girdi):
+                self.hep_temiz("write", girdi)
+
+    def test_yazma_yol_anahtari_metin_degilse_asla_kabul_olmaz(self):
+        self.guvenli("write", {"path": "a.txt", "target": 5}, False)
+
+    def test_ek_regresyonlar(self):
+        for komut in ["cd/", "cd/Windows", "cd /", "Set-Location /", "ls | foreach Delete",
+                      "ls | ForEach-Object Delete"]:
+            with self.subTest(komut=komut):
+                self.guvenli("shell", {"command": komut}, False if komut.startswith(("cd", "Set")) else True)
+        for komut in ['pwsh -c "xcopy src dst /e /i"', 'powershell -c "robocopy a b /E"',
+                      "pwsh -File run.ps1 -Environment Dev", "powershell -ExecutionPolicy Bypass -File b.ps1",
+                      "cd /d src"]:
+            with self.subTest(komut=komut):
+                self.hep_temiz("shell", {"command": komut})
+        self.guvenli("write", {"path": "a.txt\x00..\\..\\x"}, True)
+
+    def test_yama_basliklari(self):
+        for arac, girdi in [
+            ("apply_patch", {"path": "a.cs", "patch": "--- a/a.cs\n+++ b/../../x.cs\n@@\n"}),
+            ("apply_patch", {"input": "*** Begin Patch\n*** Add File: ..\\..\\evil.txt\n+x\n*** End Patch"}),
+            ("apply_patch", {"input": "*** Update File: C:\\Windows\\x\n"}),
+            ("edit", {"path": "a.cs", "diff": "diff --git a/a.cs b/../../x.cs\n"}),
+        ]:
+            with self.subTest(girdi=girdi):
+                self.guvenli(arac, girdi, True)
+        self.hep_temiz("apply_patch", {"path": "a.cs", "patch": "--- a/a.cs\n+++ b/a.cs\n@@\n-x\n+y\n"})
+
+    def test_kok_yollar_secenek_sayilmaz(self):
+        for komut in ["cd /Windows", "Set-Location /Windows", "Copy-Item a /Users", "copy a \\backup",
+                      "cd \\build"]:
+            with self.subTest(komut=komut):
+                self.guvenli("shell", {"command": komut}, False)
+        for komut in ["dotnet build /nologo", "dotnet build /p:Configuration=Release", "dir /s /b",
+                      "dotnet restore /verbosity:minimal"]:
+            with self.subTest(komut=komut):
+                self.hep_temiz("shell", {"command": komut})
+
+    def test_registry_ve_saglayici_suruculeri(self):
+        for komut in ["Set-ItemProperty HKCU:Software\\x -Name a -Value 1", "dir HKLM:", "dir HKCR:\\",
+                      "Copy-Item a Temp:\\", "dir WSMan:\\", "copy a.txt ^D:", 'cd /d "D: "']:
+            with self.subTest(komut=komut):
+                self.guvenli("shell", {"command": komut}, False)
+        self.hep_temiz("shell", {"command": 'echo "A: 1"'})
+        self.hep_temiz("shell", {"command": 'echo "\\bfoo"'})
+
+    def test_yeni_desen_yanlis_pozitifleri(self):
+        for komut in ["git branch -d merged", "git branch -a", "python iex.py", "cat src/iex/a.txt",
+                      "pip install iexfinance", "iex -S mix", "echo clc", "Get-Help clc",
+                      "git push origin main && dotnet test -d", "git push -u origin feature/x",
+                      "git push origin HEAD:main", "git reset HEAD~1", "git reset a.cs && echo --hard",
+                      "git push origin main; echo -f", "robocopy a b /E"]:
+            with self.subTest(komut=komut):
+                self.hep_temiz("shell", {"command": komut})
+        for komut in ["git branch -D dal", "iex $x", "dir | iex", "ls; iex ($x)", "clc a.cs", "dir | clc",
+                      "git push origin main --force", "git status && git push -f", "git push origin +main"]:
+            with self.subTest(komut=komut):
+                self.guvenli("shell", {"command": komut}, True)
 
     def test_eksik_girdi_cokmez(self):
         self.assertEqual(ajan.degerlendir("shell", {}, self.T, self.K, set()).tur, "sor")

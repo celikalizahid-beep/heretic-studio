@@ -982,7 +982,7 @@ $("#chatInput").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey){ e.prev
 // Goose'dan gelen her metin (başlık, komut, dosya içeriği, çıktı, ajan yazısı) güvenilmezdir:
 // yalnızca textContent ile yazılır, asla HTML olarak yorumlanmaz.
 S.ajan = { sohbetler:[], aktif:null, akis:[], bekleyen:{}, araclar:{}, motor:null, bilgi:null, kurulu:null, kuruluyor:false,
-           indirme:null, kullanim:null, tur:null, baslatiyor:false, secTur:"cuda12", yukleniyor:null, tampon:[], ustHtml:"" };
+           indirme:null, kullanim:null, tur:null, baslatiyor:false, secTur:"cuda12", yukleniyor:null, tampon:[], yukJeton:0, ustHtml:"" };
 const AJ_ARAC_DURUM = {pending:["bekliyor",""], in_progress:["çalışıyor","acc"], completed:["tamamlandı","ok"], failed:["başarısız","bad"]};
 const AJ_MOTOR_DURUM = {kapali:["kapalı",""], yukleniyor:["model yükleniyor…","warn"], hazir:["hazır","ok"], hata:["hata","bad"]};
 const AJ_GOOSE_DURUM = {durdu:["kapalı",""], baglaniyor:["bağlanıyor…","warn"], bagli:["bağlı","ok"], hata:["hata","bad"]};
@@ -1068,29 +1068,39 @@ function ajanIzinEkle(ev){
   }
   A.bekleyen[iz.istek_id] = iz;
 }
-async function ajanYukle(no){
-  const A = S.ajan;
+async function ajanYukle(no, tekrar){
+  const A = S.ajan, jeton = ++A.yukJeton;   // yalnızca en son çağrı uygulanır
   A.aktif = no; A.akis = []; A.araclar = {};
   for (const [id, iz] of Object.entries(A.bekleyen)) if (iz.no === no) delete A.bekleyen[id];
   A.yukleniyor = no; A.tampon = [];
-  const r = await api("/api/ajan/gecmis?no=" + encodeURIComponent(no));
-  if (A.aktif !== no || A.yukleniyor !== no) return;
-  for (const k of (r.gecmis || [])){
-    const t = k.tip || k.type;
-    if (t === "ajan_izin") ajanIzinEkle({...k, no});
-    else ajanAkisEkle({...k, type:t, no});
+  let basarili = false;
+  try {
+    const r = await api("/api/ajan/gecmis?no=" + encodeURIComponent(no));
+    if (jeton !== A.yukJeton) return;   // daha yeni bir yükleme devraldı; tamponu o boşaltır
+    if (r._status !== 200) throw new Error(r.hata || ("HTTP " + r._status));
+    for (const k of (r.gecmis || [])){
+      const t = k.tip || k.type;
+      if (t === "ajan_izin") ajanIzinEkle({...k, no});
+      else ajanAkisEkle({...k, type:t, no});
+    }
+    // geçmişte açık kalmış ama sunucuda artık bekleyen olmayan istekler kapalıdır
+    const canli = new Set(((A.bilgi && A.bilgi.bekleyen) || []).map(b => b.istek_id));
+    for (const [id, iz] of Object.entries(A.bekleyen)) if (iz.no === no && !canli.has(id)){ iz.karar = "kapali"; delete A.bekleyen[id]; }
+    for (const b of ((A.bilgi && A.bilgi.bekleyen) || [])) if (b.no === no) ajanIzinEkle(b);
+    basarili = true;
+  } catch (e){
+    if (jeton === A.yukJeton) toast("Sohbet geçmişi yüklenemedi: " + (e && e.message || e), "bad");
+  } finally {
+    if (jeton === A.yukJeton){
+      let tampon = A.tampon; A.yukleniyor = null; A.tampon = [];
+      // sunucu ajan mesajını geçmişe tur sonunda yazar: tur bittiyse tamponlanan parçalar/satırlar geçmişte tam hâliyle vardır
+      const bitti = basarili && tampon.some(e => e.type === "ajan_tur_bitti");
+      if (bitti) tampon = tampon.filter(e => e.type !== "ajan_mesaj" && !(e.type === "ajan_karar" && String(e.karar).startsWith("otomatik")));
+      for (const ev of tampon) ajanOlay(ev);
+      if (bitti && !tekrar) ajanYukle(no, true);
+      else ajanCiz();
+    }
   }
-  // geçmişte açık kalmış ama sunucuda artık bekleyen olmayan istekler kapalıdır
-  const canli = new Set(((A.bilgi && A.bilgi.bekleyen) || []).map(b => b.istek_id));
-  for (const [id, iz] of Object.entries(A.bekleyen)) if (iz.no === no && !canli.has(id)){ iz.karar = "kapali"; delete A.bekleyen[id]; }
-  for (const b of ((A.bilgi && A.bilgi.bekleyen) || [])) if (b.no === no) ajanIzinEkle(b);
-  const tampon = A.tampon; A.yukleniyor = null; A.tampon = [];
-  for (const ev of tampon){
-    const son = A.akis[A.akis.length-1];
-    if (ev.type === "ajan_mesaj" && son && son.k === "agent" && son.metin.endsWith(String(ev.metin ?? ""))) continue;   // geçmişte zaten var
-    ajanOlay(ev);
-  }
-  ajanCiz();
 }
 async function ajanListele(){
   const r = await api("/api/ajan/sohbetler");
@@ -1315,7 +1325,7 @@ async function ajanYeni(){
   if (r._status !== 200){ toast(r.hata || "Sohbet açılamadı", "bad"); return; }
   const A = S.ajan;
   A.sohbetler = A.sohbetler.filter(s => s.no !== r.sohbet.no).concat([r.sohbet]);
-  A.aktif = r.sohbet.no; A.akis = []; A.araclar = {}; A.yukleniyor = null;
+  A.aktif = r.sohbet.no; A.akis = []; A.araclar = {}; A.yukleniyor = null; A.yukJeton++;
   ajanCiz(); $("#ajanInput").focus();
 }
 async function ajanAc(no){

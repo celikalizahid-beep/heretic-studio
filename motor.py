@@ -1,11 +1,16 @@
 # Heretic Studio - yerel motor (llama.cpp) indirme ve yönetimi.
 # Yalnızca Python standart kütüphanesi.
 
+import collections
 import hashlib
 import json
+import os
 import re
 import shutil
+import socket
+import subprocess
 import sys
+import threading
 import time
 import urllib.request
 import zipfile
@@ -151,3 +156,204 @@ def llama_server_yolu():
     for p in MOTOR_DIR.rglob("llama-server.exe"):
         return p
     return None
+
+
+NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+MOTOR_PORT = 8766
+VARSAYILAN_BAGLAM = 32768
+VARSAYILAN_CPU_MOE = 31
+HAZIR_ZAMAN_ASIMI = 300
+HAZIR_ARALIK = 0.5
+
+
+def surec_agacini_kapat(proc):
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        subprocess.run(
+            ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+            capture_output=True,
+            creationflags=NO_WINDOW,
+            timeout=15,
+        )
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def komut_olustur(server, gguf, port, baglam, cpu_moe):
+    return [
+        str(server), "-m", str(gguf), "--host", "127.0.0.1", "--port", str(port),
+        "-ngl", "999", "--n-cpu-moe", str(cpu_moe), "-c", str(baglam),
+        "-fa", "on", "--jinja", "--parallel", "1", "--no-webui",
+    ]
+
+
+def bos_port(baslangic=MOTOR_PORT):
+    for port in range(baslangic, baslangic + 200):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            return port
+    raise RuntimeError("Boş port bulunamadı.")
+
+
+def gguf_ayar(proje, yol):
+    sonuc = {"baglam": VARSAYILAN_BAGLAM, "cpu_moe": VARSAYILAN_CPU_MOE}
+    kayitli = ((proje or {}).get("gguf_ayar") or {}).get(yol)
+    if isinstance(kayitli, dict):
+        for k in sonuc:
+            if k in kayitli:
+                sonuc[k] = kayitli[k]
+    return sonuc
+
+
+class YerelMotor:
+    """llama-server sürecini başlatır, hazır olmasını bekler ve kapatır."""
+
+    def __init__(self, yayinla):
+        self._yayinla = yayinla
+        self._kilit = threading.RLock()
+        self._proc = None
+        self._nesil = 0
+        self._durum = "kapali"
+        self._model = ""
+        self._yol = ""
+        self._port = None
+        self._baglam = 0
+        self._cpu_moe = 0
+        self._hiz = None
+        self._hata = ""
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self._port}" if self._port else ""
+
+    def bilgi(self):
+        with self._kilit:
+            return {
+                "durum": self._durum, "model": self._model, "yol": self._yol,
+                "port": self._port, "baglam": self._baglam, "cpu_moe": self._cpu_moe,
+                "hiz": self._hiz, "hata": self._hata,
+            }
+
+    def aktif(self):
+        with self._kilit:
+            return self._durum in ("yukleniyor", "hazir")
+
+    def _komut(self, gguf, port, baglam, cpu_moe):
+        server = llama_server_yolu()
+        if server is None:
+            raise RuntimeError("Motor kurulu değil (llama-server.exe bulunamadı).")
+        return komut_olustur(server, gguf, port, baglam, cpu_moe)
+
+    def _yay(self):
+        try:
+            self._yayinla({"type": "motor_durum", "motor": self.bilgi()})
+        except Exception:
+            pass
+
+    def _ayarla(self, nesil, **alanlar):
+        with self._kilit:
+            if nesil != self._nesil:
+                return False
+            for k, v in alanlar.items():
+                setattr(self, "_" + k, v)
+        self._yay()
+        return True
+
+    def baslat(self, gguf, baglam, cpu_moe):
+        self.kapat()
+        with self._kilit:
+            self._nesil += 1
+            nesil = self._nesil
+            self._durum = "yukleniyor"
+            self._model = Path(gguf).stem
+            self._yol = str(gguf)
+            self._port = bos_port()
+            self._baglam = baglam
+            self._cpu_moe = cpu_moe
+            self._hiz = None
+            self._hata = ""
+        self._yay()
+        threading.Thread(target=self._calistir, args=(nesil, gguf, baglam, cpu_moe), daemon=True).start()
+
+    def _calistir(self, nesil, gguf, baglam, cpu_moe):
+        proc = None
+        try:
+            komut = self._komut(gguf, self._port, baglam, cpu_moe)
+            proc = subprocess.Popen(
+                komut, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE, creationflags=NO_WINDOW,
+            )
+        except Exception as e:
+            self._ayarla(nesil, durum="hata", hata=f"Motor başlatılamadı: {e}")
+            return
+        with self._kilit:
+            if nesil != self._nesil:
+                surec_agacini_kapat(proc)
+                return
+            self._proc = proc
+        son = collections.deque(maxlen=8)
+
+        def oku():
+            for satir in iter(proc.stderr.readline, b""):
+                son.append(satir.decode("utf-8", "replace").rstrip())
+
+        okuyucu = threading.Thread(target=oku, daemon=True)
+        okuyucu.start()
+        url = f"http://127.0.0.1:{self._port}/health"
+        bitis = time.monotonic() + HAZIR_ZAMAN_ASIMI
+        while time.monotonic() < bitis:
+            with self._kilit:
+                if nesil != self._nesil:
+                    return
+            kod = proc.poll()
+            if kod is not None:
+                okuyucu.join(timeout=2)
+                self._ayarla(nesil, durum="hata", hata=f"Motor beklenmedik şekilde kapandı (kod {kod}).\n" + "\n".join(son))
+                return
+            try:
+                with urllib.request.urlopen(url, timeout=2) as r:
+                    if r.status == 200:
+                        self._ayarla(nesil, durum="hazir")
+                        break
+            except Exception:
+                pass
+            time.sleep(HAZIR_ARALIK)
+        else:
+            surec_agacini_kapat(proc)
+            self._ayarla(nesil, durum="hata", hata="Motor zaman aşımına uğradı (300 sn).\n" + "\n".join(son))
+            return
+        # hazır: süreç sonradan ölürse bildir
+        while True:
+            with self._kilit:
+                if nesil != self._nesil:
+                    return
+            kod = proc.poll()
+            if kod is not None:
+                okuyucu.join(timeout=2)
+                self._ayarla(nesil, durum="hata", hata=f"Motor beklenmedik şekilde kapandı (kod {kod}).\n" + "\n".join(son))
+                return
+            time.sleep(1)
+
+    def kapat(self):
+        with self._kilit:
+            self._nesil += 1
+            proc, self._proc = self._proc, None
+            degisti = self._durum != "kapali"
+            self._durum = "kapali"
+            self._hiz = None
+            self._hata = ""
+        surec_agacini_kapat(proc)
+        if degisti:
+            self._yay()
+
+    def hiz_guncelle(self, tps):
+        with self._kilit:
+            self._hiz = tps
+        self._yay()

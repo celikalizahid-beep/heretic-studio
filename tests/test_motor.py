@@ -1,6 +1,8 @@
 import hashlib
 import io
 import json
+import sys
+import time
 import tempfile
 import unittest
 import zipfile
@@ -133,6 +135,64 @@ class MotorKurTest(unittest.TestCase):
 
     def test_boyut_uyusmuyor(self):
         self.assertIn("indirme eksik", self._hata(size_ana=len(self.ana) + 5))
+
+
+
+
+class YerelMotorTest(unittest.TestCase):
+    def test_komut_olustur(self):
+        sunucu = Path("C:/m/llama-server.exe")
+        self.assertEqual(
+            motor.komut_olustur(sunucu, "C:/m/model.gguf", 8766, 32768, 31),
+            [str(sunucu), "-m", "C:/m/model.gguf", "--host", "127.0.0.1", "--port", "8766",
+             "-ngl", "999", "--n-cpu-moe", "31", "-c", "32768", "-fa", "on",
+             "--jinja", "--parallel", "1", "--no-webui"])
+
+    def test_bos_port(self):
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        s.listen(1)
+        try:
+            dolu = s.getsockname()[1]
+            self.assertNotEqual(motor.bos_port(dolu), dolu)
+        finally:
+            s.close()
+
+    def test_gguf_ayar_varsayilan(self):
+        self.assertEqual(motor.gguf_ayar({}, "a.gguf"), {"baglam": 32768, "cpu_moe": 31})
+
+    def test_gguf_ayar_kayitli(self):
+        proje = {"gguf_ayar": {"a.gguf": {"baglam": 8192}}}
+        self.assertEqual(motor.gguf_ayar(proje, "a.gguf"), {"baglam": 8192, "cpu_moe": 31})
+        self.assertEqual(motor.gguf_ayar(proje, "b.gguf"), {"baglam": 32768, "cpu_moe": 31})
+
+    def test_erken_olum(self):
+        olaylar = []
+        m = motor.YerelMotor(olaylar.append)
+        sahte = [sys.executable, "-c", "import sys; sys.stderr.write('patladi'); sys.exit(3)"]
+        with mock.patch.object(m, "_komut", return_value=sahte):
+            m.baslat("x.gguf", 1024, 1)
+            for _ in range(100):
+                if m.bilgi()["durum"] in ("hata", "hazir"):
+                    break
+                time.sleep(0.1)
+        b = m.bilgi()
+        self.assertEqual(b["durum"], "hata")
+        self.assertIn("kod 3", b["hata"])
+        self.assertIn("patladi", b["hata"])
+        self.assertFalse(m.aktif())
+        durumlar = [o["motor"]["durum"] for o in olaylar if o["type"] == "motor_durum"]
+        self.assertEqual(durumlar[0], "yukleniyor")
+        self.assertEqual(durumlar[-1], "hata")
+
+    def test_kapat_ve_hiz(self):
+        olaylar = []
+        m = motor.YerelMotor(olaylar.append)
+        m.hiz_guncelle(41.5)
+        self.assertEqual(m.bilgi()["hiz"], 41.5)
+        m.kapat()
+        self.assertEqual(m.bilgi()["durum"], "kapali")
 
 
 if __name__ == "__main__":

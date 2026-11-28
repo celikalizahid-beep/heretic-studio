@@ -706,3 +706,217 @@ def degerlendir(arac: str, girdi: dict, cwd: Path, kurallar: dict, hep_kabul: se
 
     # 6. Kalan her şey kullanıcıya
     return Karar("sor", "", uyari, hep_gizli)
+
+
+# =============================================================================
+# GOOSE KÖKÜ VE ACP İSTEMCİSİ — tasarım §7.3
+# Goose ayrı bir kök klasörde (GOOSE_PATH_ROOT) çalışır: kullanıcının kendi Goose
+# penceresindeki "Always allow" kararları (permission.yaml) bize bulaşmasın.
+# Gözlenen yerleşim: <kok>\config\{config.yaml,permission.yaml}, <kok>\data, <kok>\state.
+# =============================================================================
+import shutil
+import subprocess
+import threading
+from collections import deque
+
+from motor import NO_WINDOW, surec_agacini_kapat
+
+GOOSE_EKLENTILERI_ACIK = ("developer", "analyze")
+GOOSE_EKLENTILERI_KAPALI = ("summon", "extensionmanager", "apps", "scheduler",
+                            "computercontroller", "todo", "memory", "chatrecall")
+GOOSE_EKLENTI_ACIKLAMA = {
+    "developer": "Write and edit files, and execute shell commands",
+    "analyze": "Analyze code structure with tree-sitter",
+}
+PERMISSION_BOS = "user:\n  always_allow: []\n  ask_before: []\n  never_allow: []\n"
+
+
+def goose_bul(ayarlar: dict) -> "Path | None":
+    yol = (ayarlar or {}).get("goose_yolu")
+    if yol and Path(yol).is_file():
+        return Path(yol)
+    yerel = os.environ.get("LOCALAPPDATA")
+    if yerel:
+        p = Path(yerel) / "Programs" / "Goose" / "resources" / "bin" / "goose.exe"
+        if p.is_file():
+            return p
+    bulunan = shutil.which("goose")
+    return Path(bulunan) if bulunan else None
+
+
+def _config_metni(model: str) -> str:
+    satir = ["GOOSE_PROVIDER: openai", f"GOOSE_MODEL: {json.dumps(model)}",
+             "GOOSE_TELEMETRY_ENABLED: false", "extensions:"]
+    for ad in GOOSE_EKLENTILERI_ACIK:
+        satir += [f"  {ad}:", "    enabled: true", "    type: platform", f"    name: {ad}",
+                  f"    description: {json.dumps(GOOSE_EKLENTI_ACIKLAMA[ad])}", "    bundled: true"]
+    for ad in GOOSE_EKLENTILERI_KAPALI:
+        satir += [f"  {ad}:", "    enabled: false", "    type: platform", f"    name: {ad}",
+                  "    bundled: true"]
+    return "\n".join(satir) + "\n"
+
+
+def goose_kok_hazirla(kok: Path, model: str) -> None:
+    cfg = Path(kok) / "config"
+    cfg.mkdir(parents=True, exist_ok=True)
+    yol = cfg / "config.yaml"
+    if not yol.exists():
+        yol.write_text(_config_metni(model), encoding="utf-8", newline="\n")
+    # Goose araya "always_allow" yazmış olsa bile her açılışta sıfırlanır.
+    (cfg / "permission.yaml").write_text(PERMISSION_BOS, encoding="utf-8", newline="\n")
+
+
+def goose_ortam(kok: Path, motor_url: str, model: str, baglam: int) -> dict:
+    env = dict(os.environ)
+    env.update({
+        "GOOSE_PATH_ROOT": str(kok),
+        "GOOSE_MODE": "approve",
+        "GOOSE_TELEMETRY_OFF": "1",
+        "GOOSE_DISABLE_KEYRING": "1",
+        "GOOSE_CONTEXT_LIMIT": str(baglam),
+        "GOOSE_PROVIDER": "openai",
+        "GOOSE_MODEL": model,
+        "OPENAI_HOST": motor_url,
+        "OPENAI_API_KEY": "yerel",
+    })
+    return env
+
+
+class AcpHata(Exception):
+    def __init__(self, mesaj, kod=None):
+        super().__init__(mesaj)
+        self.kod = kod
+
+
+class AcpIstemci:
+    """goose acp ile JSON-RPC 2.0 (satır satır, stdio). Tek okuyucu iş parçacığı."""
+
+    def __init__(self, komut, cwd, env, bildirim, istek):
+        self._bildirim_cb, self._istek_cb = bildirim, istek
+        self._kilit = threading.Lock()
+        self._yaz_kilidi = threading.Lock()
+        self._bekleyen = {}
+        self._sayac = 0
+        self._kapandi = False
+        self.stderr_son = deque(maxlen=30)
+        self._proc = subprocess.Popen(
+            komut, cwd=str(cwd), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, creationflags=NO_WINDOW)
+        threading.Thread(target=self._oku, daemon=True).start()
+        threading.Thread(target=self._stderr_oku, daemon=True).start()
+
+    def canli(self) -> bool:
+        return self._proc.poll() is None and not self._kapandi
+
+    def _stderr_oku(self):
+        try:
+            for ham in self._proc.stderr:
+                self.stderr_son.append(ham.decode("utf-8", "replace").rstrip())
+        except Exception:
+            pass
+
+    def _oku(self):
+        try:
+            for ham in self._proc.stdout:
+                try:
+                    m = json.loads(ham.decode("utf-8", "replace"))
+                except ValueError:
+                    continue
+                if not isinstance(m, dict):
+                    continue
+                try:
+                    self._isle(m)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        self._kapandi_bildir()
+
+    def _isle(self, m):
+        if "method" in m:
+            if "id" in m:
+                self._istek_cb(m)
+            else:
+                self._bildirim_cb(m)
+            return
+        with self._kilit:
+            bek = self._bekleyen.pop(m.get("id"), None)
+        if bek is None:
+            return
+        bek["yanit"] = m
+        bek["olay"].set()
+
+    def _kapandi_bildir(self):
+        try:
+            self._proc.wait(timeout=5)
+        except Exception:
+            pass
+        with self._kilit:
+            self._kapandi = True
+            bekleyenler = list(self._bekleyen.values())
+            self._bekleyen.clear()
+        for b in bekleyenler:
+            b["yanit"] = None
+            b["olay"].set()
+        try:
+            self._bildirim_cb({"method": "_kapandi", "kod": self._proc.poll()})
+        except Exception:
+            pass
+
+    def _yaz(self, obj):
+        veri = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+        try:
+            with self._yaz_kilidi:
+                self._proc.stdin.write(veri)
+                self._proc.stdin.flush()
+        except (OSError, ValueError):
+            raise AcpHata("goose kapandı")
+
+    def istek_gonder(self, method, params, zaman_asimi=None) -> dict:
+        bek = {"olay": threading.Event(), "yanit": None}
+        with self._kilit:
+            if self._kapandi:
+                raise AcpHata("goose kapandı")
+            self._sayac += 1
+            i = self._sayac
+            self._bekleyen[i] = bek
+        try:
+            self._yaz({"jsonrpc": "2.0", "id": i, "method": method, "params": params})
+        except AcpHata:
+            with self._kilit:
+                self._bekleyen.pop(i, None)
+            raise
+        if not bek["olay"].wait(zaman_asimi):
+            with self._kilit:
+                self._bekleyen.pop(i, None)
+            raise AcpHata(f"{method}: zaman aşımı")
+        y = bek["yanit"]
+        if y is None:
+            raise AcpHata("goose kapandı")
+        if "error" in y:
+            e = y["error"] or {}
+            raise AcpHata(str(e.get("message") or e), e.get("code"))
+        return y.get("result") or {}
+
+    def yanitla(self, id, sonuc: dict) -> None:
+        try:
+            self._yaz({"jsonrpc": "2.0", "id": id, "result": sonuc})
+        except AcpHata:
+            pass
+
+    def bildir(self, method, params) -> None:
+        try:
+            self._yaz({"jsonrpc": "2.0", "method": method, "params": params})
+        except AcpHata:
+            pass
+
+    def kapat(self):
+        try:
+            self._proc.stdin.close()
+        except Exception:
+            pass
+        surec_agacini_kapat(self._proc)
+        try:
+            self._proc.stdout.close()
+        except Exception:
+            pass

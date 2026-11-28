@@ -1421,7 +1421,7 @@ class AjanYoneticisi:
     # ---- izinler ----
     @staticmethod
     def _izin_olayi(istek_id: str, b: dict) -> dict:
-        return {"type": "ajan_izin", "no": b["no"], "istek_id": istek_id, "arac": b["arac"],
+        return {"type": "ajan_izin", "no": b["no"], "istek_id": istek_id, "id": b["tid"], "arac": b["arac"],
                 "baslik": b["baslik"], "girdi": b["girdi"], "uyari": b["uyari"],
                 "hep_gizli": b["hep_gizli"]}
 

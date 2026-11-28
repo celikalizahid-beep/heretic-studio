@@ -1055,11 +1055,11 @@ function ajanIzinEkle(ev){
   const A = S.ajan;
   if (A.bekleyen[ev.istek_id]) return;
   const iz = {k:"izin", istek_id:ev.istek_id, no:ev.no, arac:ev.arac || "", baslik:ev.baslik || "", girdi:ev.girdi ?? null,
-              uyari:ev.uyari || "", hep_gizli:!!ev.hep_gizli, karar:null, gonderildi:false, tid:null, hep:false};
+              uyari:ev.uyari || "", hep_gizli:!!ev.hep_gizli, karar:null, gonderildi:false, tid:ev.id ?? null, hep:false};
   if (ev.no === A.aktif){
     for (let i = A.akis.length - 1; i >= 0; i--){
       const x = A.akis[i];
-      if (x.k === "arac" && !x.izin && x.baslik === iz.baslik){ x.izin = iz; iz.tid = x.id; break; }
+      if (x.k === "arac" && !x.izin && (iz.tid != null ? x.id === iz.tid : x.baslik === iz.baslik)){ x.izin = iz; iz.tid = x.id; break; }
     }
     A.akis.push(iz);
   }

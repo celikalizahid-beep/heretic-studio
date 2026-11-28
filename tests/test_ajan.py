@@ -111,6 +111,8 @@ class AjanTestleri(unittest.TestCase):
         self.assertTrue(self.bekle(lambda: self.bul("ajan_izin")))
         iz = self.bul("ajan_izin")[0]
         self.assertEqual((iz["arac"], iz["girdi"]["command"], iz["no"]), ("shell", "dotnet build", 1))
+        self.assertTrue(iz["id"])   # araç çağrısı kimliği (arayüz kartı eşler)
+        self.assertEqual(iz["id"], self.y.bilgi()["bekleyen"][0]["id"])
         self.assertTrue(self.y.izin_bekliyor())
         self.assertEqual(len(self.y.bilgi()["bekleyen"]), 1)
         self.assertTrue(self.y.izin_cevapla(iz["istek_id"], "kabul"))

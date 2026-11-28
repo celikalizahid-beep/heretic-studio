@@ -274,6 +274,79 @@ class BekciTestleri(unittest.TestCase):
                 r = self.shell(komut)
                 self.assertEqual((r.tur, r.uyari), ("sor", None))
 
+    # --- güvenlik turu 2 ---
+    def hep_temiz(self, arac, girdi):
+        r = ajan.degerlendir(arac, girdi, self.T, self.K, {arac})
+        self.assertEqual((r.tur, r.uyari, r.hep_gizli), ("kabul", None, False), (arac, girdi))
+
+    def test_powershell_parametre_onekleri(self):
+        for komut in ["powershell -e UgBlAG0A", "powershell -en UgBl", "powershell -enco UgBl",
+                      "powershell -encodedc UgBl", "powershell –enc UgBl", "powershell —e UgBl",
+                      "powershell /enc UgBl", "powershell -EnC UgBl", "pwsh.exe -NoProfile -e UgBl"]:
+            with self.subTest(komut=komut):
+                self.guvenli("shell", {"command": komut}, True)
+        r = self.shell("powershell -NoProfile -Command Get-Date")
+        self.assertEqual((r.tur, r.uyari), ("sor", None))
+
+    def test_system_io_delete_ve_yeni_desenler(self):
+        for komut in ["[System.IO.File]::Delete('a')", "[System.IO.Directory]::Delete('d',$true)",
+                      "Get-ChildItem | % Delete", "clc a.cs", "git -c x=y clean -fdx",
+                      "git reset -q --hard", "python -c \"__import__('os').remove('a')\"",
+                      "git push origin --delete dal", "git push origin :dal", "git push -d origin dal",
+                      "git branch -D dal", "iex $x", "Invoke-Expression $x"]:
+            with self.subTest(komut=komut):
+                self.guvenli("shell", {"command": komut}, True)
+        self.guvenli("shell", {"command": "&('r'+'m') x"}, False)
+
+    def test_cd_bitisik_ve_cikis(self):
+        B = "\\"
+        for komut in ["cd" + B, "cd" + B + "Windows && echo x > a.txt", "chdir" + B, "cd.." + B + "..",
+                      "cd.." + B + "x", "cd -", "popd", "pushd" + B + "x"]:
+            with self.subTest(komut=komut):
+                self.guvenli("shell", {"command": komut}, False)
+
+    def test_cwd_tirnakli_yanlis_uyari_yok(self):
+        T = str(self.T)
+        for komut in ['cd "%s" && dotnet build' % T, 'dir "%s" /b' % T,
+                      'dotnet run --project "%s"' % T]:
+            with self.subTest(komut=komut):
+                self.hep_temiz("shell", {"command": komut})
+        self.guvenli("shell", {"command": 'dir "%s - Kopya" /b' % T}, False)
+
+    def test_kullanilabilirlik_yanlis_pozitifleri(self):
+        for komut in ["dotnet build /p:Configuration=Release", "dotnet build /nologo",
+                      "msbuild /t:Rebuild", "git log --format=%h:%s", 'echo "A: 1"',
+                      'git commit -m "env: add config"', 'echo -e "\\n"', 'git grep "\\bfoo"',
+                      "dotnet build -p:Configuration=Release", "dotnet run --urls http://localhost:5000",
+                      "git push -u origin main", "dotnet format", "npm run format",
+                      "cd Sayac && dotnet run", "dotnet test && (echo ok)"]:
+            with self.subTest(komut=komut):
+                self.hep_temiz("shell", {"command": komut})
+        # gerçek sürücü belirteçleri yine uyarır
+        self.guvenli("shell", {"command": "cd /d D:"}, False)
+        self.guvenli("shell", {"command": 'cd /d "D:"'}, False)
+        self.guvenli("shell", {"command": "dir Env:"}, False)
+
+    def test_komut_olmayan_alanlarda_kara_liste_sadece_uyari(self):
+        for arac, girdi in [("read_file", {"path": "src/rd/x.cs"}), ("search", {"pattern": "del"})]:
+            r = ajan.degerlendir(arac, girdi, self.T, self.K, {arac})
+            self.assertEqual(r.tur, "sor", girdi)
+            self.assertTrue(r.uyari)
+            self.assertIs(r.hep_gizli, True)
+        for arac, girdi in [("shell", {"command": "del a"}), ("x", {"cmd": "del a"}),
+                            ("x", {"script": "del a"}), ("x", {"code": "del a"})]:
+            self.assertEqual(ajan.degerlendir(arac, girdi, self.T, self.K, set()).tur, "ret")
+        self.hep_temiz("tree", {"path": "."})
+        self.hep_temiz("todo_write", {"todos": ["a"]})
+
+    def test_yazma_ek_yol_anahtarlari_ve_ic_ice_icerik(self):
+        for anahtar in ["destination", "new_path", "target", "old_path"]:
+            with self.subTest(anahtar=anahtar):
+                self.guvenli("write", {"path": "a.txt", anahtar: "..\\x"}, True)
+        r = self.guvenli("edit", {"path": "a.cs", "edits": [{"old": "a", "new": "shutil.rmtree('x')"}]}, False)
+        self.assertIn("rmtree", r.uyari)
+        self.hep_temiz("write", {"path": "Program.cs", "content": "var rnd = new Random();\nlist.Remove(1);"})
+
     def test_eksik_girdi_cokmez(self):
         self.assertEqual(ajan.degerlendir("shell", {}, self.T, self.K, set()).tur, "sor")
         self.assertEqual(ajan.degerlendir("write", {}, self.T, self.K, set()).tur, "sor")

@@ -16,6 +16,14 @@ from pathlib import Path
 # pozitiften kötüdür.
 # =============================================================================
 
+def _onek_zinciri(s: str) -> str:
+    """'enc' -> 'e(?:n(?:c)?)?' : PowerShell parametre öneklerinin tümü."""
+    r = ""
+    for ch in reversed(s[1:]):
+        r = "(?:" + ch + r + ")?"
+    return s[0] + r
+
+
 VARSAYILAN_KURALLAR = {
     "kara_liste": [
         r"rm", r"del", r"erase", r"rd", r"rmdir", r"remove-item", r"ri",
@@ -23,20 +31,24 @@ VARSAYILAN_KURALLAR = {
         r"diskpart", r"reg(\.exe)?\s+delete", r"remove-itemproperty",
         r"cipher\s+/w", r"takeown", r"icacls",
         r"shutil\.rmtree", r"os\.(remove|unlink|rmdir|removedirs)", r"\.unlink\(", r"\.rmdir\(",
-        r"rimraf", r"git\s+(-C\s+\S+\s+)?clean", r"git\s+reset\s+--hard",
-        r"git\s+push\b.*(\s-f\b|--force|\s\+).*",
+        r"rimraf", r"git\s+(-\w\s+\S+\s+)*clean", r"git\s+reset\b.*--hard",
+        r"git\s+push\b.*(\s-f\b|--force|\s\+|--delete|\s-d\b|\s:\S).*",
+        r"git\s+branch\s+-D",
         r"set-executionpolicy", r"shutdown", r"bcdedit", r"vssadmin",
-        r"\[IO\.(File|Directory)\]::Delete", r"\.Delete\(", r"robocopy\b.*/(MIR|PURGE)",
-        r"restart-computer", r"stop-computer", r"clear-content",
+        r"\[(System\.)?IO\.(File|Directory)\]::Delete", r"::Delete\(", r"\.Delete\(", r"%\s+Delete", r"robocopy\b.*/(MIR|PURGE)",
+        r"restart-computer", r"stop-computer", r"clear-content", r"clc", r"invoke-expression", r"iex",
+        r"""__import__\(\s*['"]os['"]\s*\)\.(remove|unlink|rmdir)""",
         r"-enc(odedcommand)?", r"-ec",
+        r"(?:powershell|pwsh)(?:\.exe)?\b.*[-\u2013\u2014/]" + _onek_zinciri("encodedcommand"),
     ],
     "hep_kabul_yasak_araclar": [],
 }
 
 YAZMA_ARACLARI = {"write", "edit", "str_replace", "text_editor", "create_file", "save", "apply_patch"}
 _YAZMA_PARCALARI = ("write", "edit", "save", "create_file", "patch")
-_YOL_ANAHTARLARI = ("path", "file_path", "filepath", "target_file")
-_ICERIK_ANAHTARLARI = ("content", "file_text", "new_string", "new_str", "text")
+_YOL_ANAHTARLARI = ("path", "file_path", "filepath", "target_file",
+                    "destination", "new_path", "target", "old_path")
+_KOMUT_ANAHTARLARI = ("command", "cmd", "script", "code")
 
 
 @dataclass
@@ -134,9 +146,14 @@ def yol_icinde_mi(yol: str, cwd: Path) -> bool:
 
 
 _DRIVE_RX = re.compile(r"(?<![\w])[A-Za-z]:[\\/]\S*")
-_DRIVE_BARE_RX = re.compile(r"(?<![\w/-])[A-Za-z]:(?![\\/])")
-_PROVIDER_RX = re.compile(r"(?<![\w$])(?:hkcu|hklm|hkcr|hku|hkcc|env|cert|function|alias|variable|wsman):",
+_DRIVE_BARE_RX = re.compile(r"^[A-Za-z]:(?![\\/])")
+_PROVIDER_RX = re.compile(r"(?<![\w$])(?:hkcu|hklm|hkcr|hku|hkcc|env|cert|function|variable|alias):"
+                          r"(?=[\\/]|\s*(?:$|[|;&)]))", re.IGNORECASE)
+_CD_BITISIK_RX = re.compile(r"^(?:cd|chdir|pushd)(?:\\|\.\.)", re.IGNORECASE)
+_CD_CIKIS_RX = re.compile(r"(?<![\w.-])(?:(?:cd|chdir|pushd|sl|set-location)\s+-(?:\s|$)|popd(?![\w-]))",
                           re.IGNORECASE)
+_SECENEK_RX = re.compile(r"^/[A-Za-z][\w-]*(?::[^\\/]*)?$")
+_KACIS_RX = re.compile(r"^\\(?:[ntrbfv0]|b\w+)$")
 _PS_DEGISKEN_RX = re.compile(r"\$\{?(?:env:|home\b|profile\b|pshome\b|pwd\b)", re.IGNORECASE)
 _TOKEN_RX = re.compile(r"""[^\s"'<>|&;,()=]+""")
 _ISARET_RX = re.compile(r"\.\.(?:[\\/]|$)")
@@ -152,15 +169,24 @@ def _cwd_ifadelerini_cikar(komut: str, cwd: Path) -> str:
     return komut
 
 
-def _disari_mi(komut: str, cwd: Path) -> bool:
-    komut = _cwd_ifadelerini_cikar(komut, cwd)
-    if _PS_DEGISKEN_RX.search(komut) or _PROVIDER_RX.search(komut):
+def _disari_mi(komut: str, cwd: Path, ham: bool = True) -> bool:
+    """cwd ifadeleri önceden çıkarılmış metni tarar."""
+    if _PS_DEGISKEN_RX.search(komut) or _PROVIDER_RX.search(komut) or _CD_CIKIS_RX.search(komut):
         return True
     for m in _TOKEN_RX.finditer(komut):
         tok = m.group(0)
         sonraki = komut[m.end():m.end() + 1]
-        if _DRIVE_BARE_RX.search(tok):
+        onceki = komut[m.start() - 1:m.start()] if m.start() else ""
+        if _CD_BITISIK_RX.match(tok):
             return True
+        if ham and _DRIVE_BARE_RX.match(tok):
+            # "A: 1" gibi tırnak içi metin değil, gerçek sürücü belirteci
+            if not (onceki in ("\"", "'") and sonraki.isspace()):
+                return True
+        if _KACIS_RX.match(tok):
+            continue
+        if _SECENEK_RX.match(tok):
+            continue
         if re.search(r"%[A-Za-z_]\w*%", tok):
             return True
         if tok.startswith("\\\\") or tok.startswith("//"):
@@ -188,11 +214,13 @@ def _disari_mi(komut: str, cwd: Path) -> bool:
 
 def komutta_disari_yol(komut: str, cwd: Path) -> bool:
     """Komuttaki bir yol belirteci cwd dışını gösteriyorsa True."""
-    komut = str(komut)
-    return _disari_mi(komut, cwd) or _disari_mi(_normalize(komut), cwd)
+    komut = _cwd_ifadelerini_cikar(str(komut), cwd)  # tırnaklar silinmeden önce
+    return _disari_mi(komut, cwd) or _disari_mi(_normalize(komut), cwd, ham=False)
 
 
 def _yazma_araci_mi(arac: str) -> bool:
+    if "todo" in arac:
+        return False
     return arac in YAZMA_ARACLARI or any(p in arac for p in _YAZMA_PARCALARI)
 
 
@@ -227,16 +255,28 @@ def degerlendir(arac: str, girdi: dict, cwd: Path, kurallar: dict, hep_kabul: se
             return Karar("ret", f"yasaklı komut ({es})")
         return Karar("sor", "", "Beklenmeyen girdi biçimi", True)
 
-    # 2. Taranacak komut metni: yazma araçlarında yalnız "command"; diğerlerinde her metin
-    # (cmd/script/code gibi anahtarlar da kapsansın; komut liste olabilir).
-    komut = _birlestir(girdi.get("command")) if yazma else _birlestir(girdi)
+    # 2. Taranacak komut metni. Komut anahtarları (command/cmd/script/code; liste olabilir)
+    # kara listeye takılırsa ret; komut olmayan alanlardaki isabet yalnızca uyarıdır.
+    # Yazma araçlarında yalnız "command" komut sayılır (içerik adım 4'te taranır).
     uyarilar = []
+    if yazma:
+        komut = _birlestir(girdi.get("command"))
+        digerleri = ""
+    else:
+        komut = _birlestir({k: v for k, v in girdi.items() if k in _KOMUT_ANAHTARLARI})
+        digerleri = _birlestir({k: v for k, v in girdi.items() if k not in _KOMUT_ANAHTARLARI})
     if komut:
         es = _kara_liste_eslesmesi(komut, kurallar)
         if es:
             return Karar("ret", f"yasaklı komut ({es})")
-    elif not yazma:
+        if re.search(r"(?:^|[\s;|(])[&.]\s*\(", komut):  # &('r'+'m') x: dinamik komut adı
+            uyarilar.append("Dinamik komut adı")
+    elif not yazma and not digerleri:
         uyarilar.append("Girdi okunamadı")
+    if digerleri:
+        es = _kara_liste_eslesmesi(digerleri, kurallar)
+        if es:
+            uyarilar.append(f"Girdide tehlikeli ifade var ({es})")
     cmd = girdi.get("command")
     if not yazma and "command" in girdi and not (
             isinstance(cmd, str) or (isinstance(cmd, list) and all(isinstance(c, str) for c in cmd))):
@@ -251,12 +291,13 @@ def degerlendir(arac: str, girdi: dict, cwd: Path, kurallar: dict, hep_kabul: se
                 return Karar("ret", "sohbet klasörü dışına yazma")
         if not gecerli or len(gecerli) != len(yollar):
             uyarilar.append("Yazılacak yol anlaşılamadı")
-    if komut and komutta_disari_yol(komut, cwd):
+    tum = _birlestir(girdi)
+    if tum and komutta_disari_yol(komut if yazma else tum, cwd):
         uyarilar.append("Klasör dışına erişiyor")
 
-    # 4. Yazılan içerik taraması
+    # 4. Yazılan içerik taraması (yol anahtarları dışındaki her metin, iç içe olanlar dahil)
     if yazma:
-        icerik = _birlestir({k: girdi[k] for k in _ICERIK_ANAHTARLARI if k in girdi})
+        icerik = _birlestir({k: v for k, v in girdi.items() if k not in _YOL_ANAHTARLARI})
         es = _kara_liste_eslesmesi(icerik, kurallar)
         if es:
             uyarilar.append(f"Yazılan içerikte tehlikeli ifade var ({es})")

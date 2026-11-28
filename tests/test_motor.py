@@ -1,4 +1,11 @@
+import hashlib
+import io
+import json
+import tempfile
 import unittest
+import zipfile
+from pathlib import Path
+from unittest import mock
 
 import motor
 
@@ -37,6 +44,95 @@ class PaketSecTest(unittest.TestCase):
         linux = [x for x in ORNEK if "win" not in x["name"]]
         self.assertEqual(motor.paket_sec(linux, "cuda12"), [])
         self.assertEqual(motor.paket_sec(linux, "vulkan"), [])
+
+    def test_paket_sec_cudart_eksik(self):
+        eksik = [x for x in ORNEK if not x["name"].startswith("cudart")]
+        self.assertEqual(motor.paket_sec(eksik, "cuda12"), [])
+        self.assertEqual(len(motor.paket_sec(eksik, "vulkan")), 1)
+
+
+def _zip(dosyalar):
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:
+        for ad, v in dosyalar.items():
+            z.writestr(ad, v)
+    return b.getvalue()
+
+
+class _Yanit(io.BytesIO):
+    def __init__(self, veri):
+        super().__init__(veri)
+        self.headers = {"Content-Length": str(len(veri))}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class MotorKurTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name) / "motor" / "llama"
+        p = mock.patch.object(motor, "MOTOR_DIR", self.dir)
+        p.start()
+        self.addCleanup(p.stop)
+        self.ana = _zip({"llama-server.exe": b"exe"})
+        self.cud = _zip({"cudart64_12.dll": b"dll"})
+
+    def _kur(self, digest_ana=None, size_ana=None, digest_cud=None, tur="cuda12"):
+        veri = {"https://x/ana.zip": self.ana, "https://x/cud.zip": self.cud}
+        h = lambda b: "sha256:" + hashlib.sha256(b).hexdigest()
+        ana = {"name": "llama-b1-bin-win-cuda-12.4-x64.zip", "browser_download_url": "https://x/ana.zip",
+               "size": len(self.ana) if size_ana is None else size_ana,
+               "digest": h(self.ana) if digest_ana is None else digest_ana}
+        cud = {"name": "cudart-llama-bin-win-cuda-12.4-x64.zip", "browser_download_url": "https://x/cud.zip",
+               "size": len(self.cud), "digest": h(self.cud) if digest_cud is None else digest_cud}
+        if digest_ana == "":
+            del ana["digest"]
+        surumler = [{"tag_name": "b1", "assets": [ana, cud]}]
+
+        def urlopen(istek, timeout=None):
+            url = istek.full_url
+            if "releases" in url:
+                return _Yanit(json.dumps(surumler).encode())
+            return _Yanit(veri[url])
+
+        with mock.patch.object(motor.urllib.request, "urlopen", urlopen):
+            return motor.motor_kur(tur, lambda e: None)
+
+    def _eski_motor(self):
+        self.dir.mkdir(parents=True)
+        (self.dir / "eski.txt").write_text("eski")
+
+    def _hata(self, **kw):
+        self._eski_motor()
+        with self.assertRaises(RuntimeError) as c:
+            self._kur(**kw)
+        self.assertTrue((self.dir / "eski.txt").exists())
+        self.assertIsNone(motor.llama_server_yolu())
+        return str(c.exception)
+
+    def test_mutlu_yol(self):
+        self.assertEqual(self._kur(), {"ok": True, "surum": "b1"})
+        self.assertTrue(motor.llama_server_yolu().is_file())
+        self.assertTrue((self.dir / "cudart64_12.dll").is_file())
+        self.assertEqual(motor.motor_surumu()["surum"], "b1")
+        self.assertEqual(motor.motor_surumu()["tur"], "cuda12")
+
+    def test_digest_uyusmuyor(self):
+        self.assertIn("doğrulaması başarısız", self._hata(digest_ana="sha256:" + "0" * 64))
+
+    def test_digest_yok(self):
+        self.assertIn("özeti eksik", self._hata(digest_ana=""))
+
+    def test_digest_taninmayan(self):
+        self.assertIn("özeti eksik", self._hata(digest_ana="md5:abc"))
+
+    def test_boyut_uyusmuyor(self):
+        self.assertIn("indirme eksik", self._hata(size_ana=len(self.ana) + 5))
 
 
 if __name__ == "__main__":

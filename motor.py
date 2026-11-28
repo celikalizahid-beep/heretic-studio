@@ -40,7 +40,10 @@ def paket_sec(assets, tur):
         return []
     sonuc = ana[:1]
     if tur in _CUDART:
-        sonuc += [a for a in assets if re.fullmatch(_CUDART[tur], a.get("name", ""))][:1]
+        cudart = [a for a in assets if re.fullmatch(_CUDART[tur], a.get("name", ""))][:1]
+        if not cudart:
+            return []
+        sonuc += cudart
     return sonuc
 
 
@@ -79,12 +82,15 @@ def _indir(asset, hedef, ilerleme):
             if simdi - son >= 1.0:
                 son = simdi
                 ilerleme({"asama": "indiriliyor", "dosya": ad, "indirilen": indirilen, "toplam": toplam})
+    if toplam and indirilen != toplam:
+        raise RuntimeError(f"{ad}: indirme eksik ({indirilen} / {toplam} bayt).")
     ilerleme({"asama": "indiriliyor", "dosya": ad, "indirilen": indirilen, "toplam": toplam or indirilen})
-    ilerleme({"asama": "dogrulaniyor", "dosya": ad, "indirilen": indirilen, "toplam": toplam or indirilen})
     digest = asset.get("digest") or ""
-    if digest.startswith("sha256:"):
-        if h.hexdigest().lower() != digest[7:].lower():
-            raise RuntimeError(f"{ad}: sha256 doğrulaması başarısız.")
+    if not digest.startswith("sha256:") or len(digest) <= 7:
+        raise RuntimeError(f"{ad}: sha256 özeti eksik veya tanınmayan biçimde, doğrulanamadı.")
+    ilerleme({"asama": "dogrulaniyor", "dosya": ad, "indirilen": indirilen, "toplam": toplam or indirilen})
+    if h.hexdigest().lower() != digest[7:].lower():
+        raise RuntimeError(f"{ad}: sha256 doğrulaması başarısız.")
 
 
 def motor_kur(tur, ilerleme):

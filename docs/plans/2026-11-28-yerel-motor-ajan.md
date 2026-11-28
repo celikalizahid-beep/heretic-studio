@@ -34,7 +34,7 @@
 
 ---
 
-### Görev 1: Motor indirme + kart uyumluluğu
+### Task 1: Motor indirme + kart uyumluluğu
 
 **Files:**
 - Create: `motor.py`
@@ -57,7 +57,7 @@
   ve `/v1/chat/completions` ile 200 token üret. Beklenen: log'da `CUDA0` cihazı, `predicted_per_second ≥ 30`, VRAM < 11,5 GB.
   Kart tanınmazsa/hata: `vulkan` paketini dene ve hızı ölç; kullanıcıya sonucu bildir ve hangi paketin varsayılan olacağını `MOTOR_VARSAYILAN_TUR` sabitine yaz.
 
-### Görev 2: YerelMotor yaşam döngüsü + GGUF model ayarları
+### Task 2: YerelMotor yaşam döngüsü + GGUF model ayarları
 
 **Files:**
 - Modify: `motor.py`
@@ -78,7 +78,7 @@
 - [ ] **Step 4:** PASS.
 - [ ] **Step 5:** Gerçek motorla `baslat` → `hazir` ≤ 60 sn; `kapat` sonrası `tasklist | findstr llama-server` boş.
 
-### Görev 3: Bekçi (izin süzgeci)
+### Task 3: Bekçi (izin süzgeci)
 
 **Files:**
 - Create: `ajan.py` (bu görevde yalnız Bekçi kısmı)
@@ -106,7 +106,7 @@
 - [ ] **Step 3:** Uygula.
 - [ ] **Step 4:** PASS.
 
-### Görev 4: Ayrı Goose kökü + ACP istemcisi
+### Task 4: Ayrı Goose kökü + ACP istemcisi
 
 **Files:**
 - Modify: `ajan.py`
@@ -125,7 +125,7 @@
 - [ ] **Step 4:** PASS.
 - [ ] **Step 5: Gerçek Goose ile doğrulama** (motor Görev 2 ile açık; tüm izinler **reddedilir**): `session/new` → istem "merhaba.txt oluştur, sonra `echo selam > b.txt` komutunu çalıştır". Beklenen: hem `write` hem `shell` için `session/request_permission` gelir, hiçbir dosya oluşmaz. `openai` sağlayıcısı yanıt vermezse `GOOSE_PROVIDER=lmstudio`, `LMSTUDIO_HOST=<motor_url>` ile tekrarla ve çalışanı `goose_ortam`'a sabitle.
 
-### Görev 5: AjanYoneticisi (sohbetler, kayıtlar, tur, izinler)
+### Task 5: AjanYoneticisi (sohbetler, kayıtlar, tur, izinler)
 
 **Files:**
 - Modify: `ajan.py`
@@ -150,7 +150,7 @@
 - [ ] **Step 3:** Uygula.
 - [ ] **Step 4:** PASS.
 
-### Görev 6: sunucu.py entegrasyonu
+### Task 6: sunucu.py entegrasyonu
 
 **Files:**
 - Modify: `sunucu.py` (import, `MOTOR = YerelMotor(BUS.publish)`, `AJAN = AjanYoneticisi(BUS.publish)`, uç noktalar, çakışma kontrolleri ~1041 ve ~1062, `temizle()` ~1104, `bekci()` ~1120, `/api/durum` ~915, `modelleri_tara` ~654 GGUF tanıma, `surec_agacini_kapat`/`NO_WINDOW` motor.py'den)
@@ -168,7 +168,7 @@
 - [ ] **Step 3:** Uygula.
 - [ ] **Step 4:** PASS; mevcut `scratchpad\kopru_testi.py` benzeri hızlı duman testi: sunucu açılıyor, `/api/durum` 200.
 
-### Görev 7: Ajan arayüzü
+### Task 7: Ajan arayüzü
 
 **Files:**
 - Modify: `arayuz/index.html` (kenar çubuğu girişi, `<section class="view" id="v-ajan">`, `connect()` olay `case`'leri ~603, `go()` ~384)
@@ -183,7 +183,7 @@
 - [ ] **Step 1:** Görünümü ve olay işleyicilerini yaz.
 - [ ] **Step 2: Tarayıcı doğrulaması** (yerleşik tarayıcı, `http://127.0.0.1:8765`): sunucu sahte ajanla (`HS_SAHTE_ACP=1` ortam değişkeni → `goose_bul` yerine `tests/sahte_acp.py`) çalışırken: yeni sohbet oluştur, mesaj gönder, izin kartı çıkar, Reddet → ❌ etiketi; `del` isteği → ⛔ kartı sorulmadan; dar pencerede (375 px) yatay kaydırma yok; konsolda hata yok.
 
-### Görev 8: Uçtan uca + exe
+### Task 8: Uçtan uca + exe
 
 **Files:**
 - Modify: PyInstaller komutu (mevcut onefile/noconsole; `--hidden-import motor --hidden-import ajan`)

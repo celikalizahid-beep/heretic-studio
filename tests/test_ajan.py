@@ -768,6 +768,31 @@ class AjanTestleri(unittest.TestCase):
         self.assertTrue(self.bekle(lambda: not self.y.tur_suruyor(), 5))
         self.assertEqual(self.y.son_tur_sonucu.get("stopReason"), "cancelled")
 
+    # ---- Atölye düzeltme turu 2 ----
+    def test_atolye_yazma_benzeri_komutlu_arac_reddedilir(self):
+        sid = self.atolye(arac_adimlari("ext__edit_and_run", {"path": "a.txt", "command": "echo"}))
+        r = self.y.atolye_istem(sid, "yap", zaman_asimi=10)
+        self.assertEqual(r["araclar"][0]["karar"], "otomatik_ret")
+        self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "reject_once")
+        self.assertIn("komut çalıştırılmaz", self.a_bul("karar")[0]["neden"])
+
+    def test_atolye_bilinmeyen_yazma_araci_sorulur(self):
+        sid = self.atolye(arac_adimlari("ext__save_note", {"path": "a.txt", "content": "x"}))
+        t, sonuc = self.arka_istem(sid, zaman_asimi=10)
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_izin")))
+        iz = self.bul("ajan_izin")[0]
+        self.assertEqual((iz["no"], iz["arac"]), ("atolye", "ext__save_note"))
+        self.assertTrue(self.y.izin_cevapla(iz["istek_id"], "ret", no="atolye"))
+        t.join(10)
+        self.assertEqual(sonuc["r"]["araclar"][0]["karar"], "ret")
+
+    def test_atolye_developer_text_editor_otomatik(self):
+        sid = self.atolye(arac_adimlari("developer__text_editor",
+                                        {"command": "write", "path": "app/a.txt", "file_text": "x"}))
+        r = self.y.atolye_istem(sid, "yap", zaman_asimi=10)
+        self.assertEqual(r["araclar"][0]["karar"], "otomatik_kabul")
+        self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "allow_once")
+
     def test_atolye_kapat(self):
         sid = self.atolye([])
         self.y.atolye_kapat(sid)

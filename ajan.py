@@ -1098,6 +1098,17 @@ def atolye_korunan_mu(yol: str, cwd: Path) -> bool:
 ATOLYE_OKUMA_ARACLARI = frozenset({"tree", "analyze"})
 
 
+# Atölye'de komut anahtarı istisnası ve otomatik kabul alan yazma araçları: yalnız developer
+# eklentisinin tam adları (gerçek liste: write, edit; eski sürümlerde text_editor). Ada "edit"/"write"
+# içeren başka araçlar (ör. ext__edit_and_run) yazma sayılmaz.
+ATOLYE_YAZMA_ARACLARI = frozenset({"write", "edit", "text_editor"})
+
+
+def _atolye_yazma_araci_mi(ad: str) -> bool:
+    onek, _, kok = str(ad).lower().rpartition("__")
+    return onek in ("", "developer") and kok in ATOLYE_YAZMA_ARACLARI
+
+
 def _atolye_okuma_araci_mi(ad: str) -> bool:
     ad = str(ad).lower()
     onek, _, kok = ad.rpartition("__")
@@ -1937,14 +1948,16 @@ class AjanYoneticisi:
         karar = degerlendir(arac, girdi_, cwd, self._kurallar or {}, set())
         adlar_k = [str(x).lower() for x in adlar + [arac]]
         turler = [str(k).lower() for k in (tc.get("kind"), bilgi.get("kind")) if k]
+        # korunan yol denetimi geniş (Bekçi'nin alt dize sınıflaması); istisna/kabul yalnız tam adlarla
         yazma = any(_yazma_araci_mi(x) for x in adlar_k)
+        bilinen_yazma = bool(adlar) and all(_atolye_yazma_araci_mi(x) for x in adlar)
         shell = (any("shell" in x for x in adlar_k) or any(k == "execute" or "shell" in k for k in turler)
-                 or (not yazma and _komut_anahtari_var(girdi_)))
+                 or (not bilinen_yazma and _komut_anahtari_var(girdi_)))
         korunan = yazma and any(
             atolye_korunan_mu(y, cwd) for y in _yazma_hedefleri(arac.lower(), girdi_, cwd))
         # otomatik kabul yalnız izin listesinde: yazma araçları ve bilinen salt-okuma araçları
         # (gerçek _meta adlarının hepsi listede olmalı); kalan her araç karta düşer
-        izinli = yazma or (bool(adlar) and all(_atolye_okuma_araci_mi(x) for x in adlar))
+        izinli = bilinen_yazma or (bool(adlar) and all(_atolye_okuma_araci_mi(x) for x in adlar))
         uyari = karar.uyari or ("Araç adı doğrulanamadı" if supheli else None)
         sonuc, neden = None, ""
         if karar.tur == "ret":

@@ -534,6 +534,178 @@ class AjanTestleri(unittest.TestCase):
         self.y.kapat()
         self.assertEqual(self.bul("ajan_durum")[-1]["durum"], "durdu")
 
+    # ---- Atölye oturumları ----
+    def _a_yayinla(self, o):
+        with self.kilit:
+            self.a_olaylar.append(o)
+
+    def atolye(self, adimlar, onay=False):
+        """Atölye yayıncılı yönetici + proje klasörü + Atölye oturumu; sid döner."""
+        self.y.kapat()
+        self.a_olaylar = []
+        self.y = ajan.AjanYoneticisi(self._yayinla, atolye_yayinla=self._a_yayinla)
+        self.addCleanup(self.y.kapat)
+        self.proje = self.tmp / "proje"
+        self.proje.mkdir(exist_ok=True)
+        self.baslat({"prompt": adimlar})
+        return self.y.atolye_oturumu(self.proje, onay_modu=onay)
+
+    def a_bul(self, tip):
+        with self.kilit:
+            return [o for o in self.a_olaylar if o.get("tip") == tip]
+
+    def arka_istem(self, sid, **k):
+        sonuc = {}
+
+        def calis():
+            try:
+                sonuc["r"] = self.y.atolye_istem(sid, "yap", **k)
+            except Exception as e:
+                sonuc["e"] = e
+        t = threading.Thread(target=calis, daemon=True)
+        t.start()
+        return t, sonuc
+
+    def test_atolye_shell_reddedilir(self):
+        sid = self.atolye(arac_adimlari("shell", {"command": "gradlew assembleDebug"}, "shell · gradlew"))
+        r = self.y.atolye_istem(sid, "derle", zaman_asimi=10)
+        self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "reject_once")
+        self.assertEqual(r["stopReason"], "end_turn")
+        self.assertEqual(r["araclar"], [{"arac": "shell", "baslik": "shell · gradlew", "karar": "otomatik_ret"}])
+        k = self.a_bul("karar")
+        self.assertEqual(k[0]["karar"], "otomatik_ret")
+        self.assertIn("komut çalıştırılmaz", k[0]["neden"])
+        self.assertEqual(self.bul("ajan_izin"), [])
+
+    def test_atolye_shell_baslik_degisse_de_reddedilir(self):
+        ad = arac_adimlari("shell", {"path": "a.txt", "content": "x"}, baslik="write")
+        ad += arac_adimlari("developer__run", {"path": "b.txt", "content": "x"}, baslik="write", tid="t2")
+        ad[2]["bildirim"]["update"]["kind"] = "execute"
+        sid = self.atolye(ad)
+        r = self.y.atolye_istem(sid, "yap", zaman_asimi=10)
+        self.assertEqual([a["karar"] for a in r["araclar"]], ["otomatik_ret", "otomatik_ret"])
+        self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "reject_once")
+
+    def test_atolye_proje_ici_yazma_otomatik(self):
+        u = lambda t: {"bildirim": {"sessionId": "s1", "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": t}}}}
+        sid = self.atolye([u("mer"), u("haba")] + arac_adimlari("write", {"path": "app/a.txt", "content": "x"}))
+        self.assertEqual(sid, "s1")
+        r = self.y.atolye_istem(sid, "yaz", zaman_asimi=10)
+        self.assertEqual(r["metin"], "merhaba")
+        self.assertEqual(r["araclar"], [{"arac": "write", "baslik": "write", "karar": "otomatik_kabul"}])
+        self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "allow_once")
+        self.assertEqual(self.bul("ajan_izin"), [])
+        self.assertEqual([m["metin"] for m in self.a_bul("mesaj")], ["mer", "haba"])
+        self.assertTrue(self.a_bul("arac"))
+        # sohbet listesine girmez, sohbet klasörü/kaydı oluşmaz
+        self.assertEqual(self.y.sohbetler(), [])
+        g = self.tmp / "Goose"
+        self.assertFalse([d for d in os.listdir(g) if d.startswith("Sohbet")])
+        self.assertFalse((g / ".kayitlar").exists())
+        self.assertFalse(self.y.tur_suruyor())
+
+    def test_atolye_korunan_yollar_reddedilir(self):
+        yama = "*** Begin Patch\n*** Update File: gradle/wrapper/gradle-wrapper.properties\n@@\n-a\n+b\n*** End Patch\n"
+        ad = (arac_adimlari("write", {"path": ".atolye/x", "content": "x"}, tid="t1")
+              + arac_adimlari("write", {"path": "GRADLEW.BAT", "content": "x"}, tid="t2")
+              + arac_adimlari("edit", {"path": "gradlew", "before": "a", "after": "b"}, tid="t3")
+              + arac_adimlari("write", {"path": "gradle\\wrapper\\gradle-wrapper.jar", "content": "x"}, tid="t4")
+              + arac_adimlari("apply_patch", {"patch": yama}, tid="t5")
+              + arac_adimlari("write", {"path": "gradlew.", "content": "x"}, tid="t6")
+              + arac_adimlari("write", {"path": "app/../.ATOLYE/durum.json", "content": "x"}, tid="t7")
+              + arac_adimlari("write", {"path": "app/gradlew.txt", "content": "x"}, tid="t8"))
+        sid = self.atolye(ad)
+        r = self.y.atolye_istem(sid, "yap", zaman_asimi=10)
+        self.assertEqual([a["karar"] for a in r["araclar"]], ["otomatik_ret"] * 7 + ["otomatik_kabul"])
+        self.assertEqual(self.bul("ajan_izin"), [])
+
+    def test_atolye_disari_yazma_bekci_ret(self):
+        sid = self.atolye(arac_adimlari("write", {"path": "..\\x", "content": "x"}))
+        r = self.y.atolye_istem(sid, "yap", zaman_asimi=10)
+        self.assertEqual(r["araclar"][0]["karar"], "otomatik_ret")
+        self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "reject_once")
+        self.assertIn("dışına", self.a_bul("karar")[0]["neden"])
+
+    def test_atolye_uyarili_kullaniciya_sorulur(self):
+        sid = self.atolye(arac_adimlari("write", {"path": "a.ps1", "content": "rm -r x"}))
+        t, sonuc = self.arka_istem(sid, zaman_asimi=10)
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_izin")))
+        iz = self.bul("ajan_izin")[0]
+        self.assertEqual(iz["no"], "atolye")
+        self.assertTrue(iz["uyari"])
+        self.assertTrue(iz["hep_gizli"])
+        self.assertTrue(self.y.izin_cevapla(iz["istek_id"], "ret"))
+        t.join(10)
+        self.assertEqual(sonuc["r"]["araclar"][0]["karar"], "ret")
+        self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "reject_once")
+
+    def test_atolye_onay_modu_kart_akisi(self):
+        sid = self.atolye(arac_adimlari("write", {"path": "a.txt", "content": "x"}), onay=True)
+        t, sonuc = self.arka_istem(sid, zaman_asimi=10)
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_izin")))
+        iz = self.bul("ajan_izin")[0]
+        self.assertEqual((iz["no"], iz["sid"], iz["id"]), ("atolye", sid, "t1"))
+        self.assertTrue(self.y.izin_bekliyor())
+        self.assertTrue(self.y.izin_cevapla(iz["istek_id"], "hep", no="atolye"))
+        t.join(10)
+        self.assertEqual(sonuc["r"]["araclar"][0]["karar"], "kabul")
+        self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "allow_once")
+        self.assertEqual(self.bul("ajan_karar")[-1]["karar"], "kabul")
+        self.assertEqual(self.y._hep, {})
+        self.assertFalse((self.tmp / "Goose" / ".kayitlar").exists())
+
+    def test_atolye_sohbet_turu_surerken_hata(self):
+        self.y.kapat()
+        self.y = ajan.AjanYoneticisi(self._yayinla)   # eski kurucu çağrısı da çalışır
+        self.addCleanup(self.y.kapat)
+        self.baslat({"prompt": arac_adimlari("shell", {"command": "dotnet build"})})
+        rec = self.y.yeni()
+        sid = self.y.atolye_oturumu(self.tmp)   # sahte ajan tur sırasında istek yanıtlamaz: önce aç
+        self.y.gonder(rec["no"], "merhaba")
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_izin")))
+        with self.assertRaises(RuntimeError) as c:
+            self.y.atolye_istem(sid, "yap", zaman_asimi=5)
+        self.assertEqual(str(c.exception), "tur sürüyor")
+        self.y.durdur()
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_tur_bitti")))
+        self.assertEqual(len(self.y.sohbetler()), 1)
+        self.assertEqual(rec["no"], 1)
+
+    def test_atolye_turu_surerken_gonder_hata_ve_durdur(self):
+        sid = self.atolye([{"iptal_bekle": True}])
+        rec = self.y.yeni()   # sahte ajan tur sırasında istek yanıtlamaz: önce aç
+        durdur = threading.Event()
+        t, sonuc = self.arka_istem(sid, zaman_asimi=30, durdur=durdur)
+        self.assertTrue(self.bekle(self.y.tur_suruyor))
+        with self.assertRaises(RuntimeError) as c:
+            self.y.gonder(rec["no"], "selam")
+        self.assertEqual(str(c.exception), "tur sürüyor")
+        with self.assertRaises(RuntimeError):
+            self.y.atolye_istem(sid, "ikinci", zaman_asimi=5)
+        bas = time.time()
+        durdur.set()
+        t.join(10)
+        self.assertLess(time.time() - bas, 5)
+        self.assertEqual(sonuc["r"]["stopReason"], "cancelled")
+        self.assertEqual(self.y.son_tur_sonucu.get("stopReason"), "cancelled")   # ajan session/cancel aldı
+        self.assertFalse(self.y.tur_suruyor())
+
+    def test_atolye_zaman_asimi_iptal(self):
+        sid = self.atolye([{"iptal_bekle": True}])
+        bas = time.time()
+        r = self.y.atolye_istem(sid, "yap", zaman_asimi=0.3)
+        self.assertLess(time.time() - bas, 5)
+        self.assertEqual(r["stopReason"], "cancelled")
+        self.assertEqual(self.y.son_tur_sonucu.get("stopReason"), "cancelled")
+        self.assertFalse(self.y.tur_suruyor())
+
+    def test_atolye_kapat(self):
+        sid = self.atolye([])
+        self.y.atolye_kapat(sid)
+        with self.assertRaises(KeyError):
+            self.y.atolye_istem(sid, "yap", zaman_asimi=5)
+
 
 if __name__ == "__main__":
     unittest.main()

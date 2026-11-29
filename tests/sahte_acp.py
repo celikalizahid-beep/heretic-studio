@@ -3,6 +3,8 @@
 SAHTE_SENARYO (JSON, isteğe bağlı) ile davranış eklenebilir:
   {"prompt": [adım, ...]}  adım: {"bildirim": {...params}} | {"izin": {...params}}
                            | {"bekle": saniye} | {"cik": kod}
+                           | {"iptal_bekle": true}  (session/cancel gelene dek bekler, sonra
+                             stopReason "cancelled" ile turu bitirir)
 Varsayılan prompt senaryosu: bir session/update + bir session/request_permission.
 "yukle": session/load sırasında yanıttan önce gönderilen session/update params listesi.
 Prompt yanıtında "secilen" = seçilen optionId (iptalde "cancelled"); sonuncu izin cevabı.
@@ -56,6 +58,15 @@ def prompt_calistir(istek_id):
                     secilen = sonuc.get("optionId") or (
                         "cancelled" if sonuc.get("outcome") == "cancelled" else None)
                     break
+        elif "iptal_bekle" in adim:
+            while True:
+                m = oku()
+                if m is None:
+                    return
+                if m.get("method") == "session/cancel":
+                    yaz({"jsonrpc": "2.0", "id": istek_id,
+                         "result": {"stopReason": "cancelled", "secilen": secilen}})
+                    return
         elif "bekle" in adim:
             time.sleep(adim["bekle"])
         elif "cik" in adim:

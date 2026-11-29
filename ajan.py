@@ -1061,11 +1061,51 @@ def _arac_adi_meta(u: dict) -> str:
     return str((((u.get("_meta") or {}).get("goose") or {}).get("toolCall") or {}).get("toolName") or "")
 
 
+# Atölye'nin kendi yönettiği, ajanın yazamayacağı yerler (proje köküne göre)
+ATOLYE_KORUNAN_DIZINLER = ((".atolye",), ("gradle", "wrapper"))
+ATOLYE_KORUNAN_DOSYALAR = ("gradlew", "gradlew.bat")
+
+
+def _yol_parcalari(p: Path) -> list:
+    # Windows ad sonundaki nokta/boşlukları yok sayar ("gradlew." == "gradlew"); büyük/küçük harf duyarsız
+    return [x.rstrip(". ").casefold() if x.rstrip(". ") else x.casefold() for x in p.parts]
+
+
+def atolye_korunan_mu(yol: str, cwd: Path) -> bool:
+    """Yol (cwd'ye göre çözülmüş) Atölye'nin korunan dosya/klasörlerinden birini mi gösteriyor?
+    Çözülemeyen yol güvenli tarafta kalır (True)."""
+    try:
+        p = os.path.expanduser(os.path.expandvars(_uri_coz(str(yol)).strip().strip("\"'")))
+        if not p:
+            return False
+        pp = Path(p)
+        if not pp.is_absolute():
+            pp = Path(cwd) / pp
+        hedef = _yol_parcalari(pp.resolve())
+        kok = _yol_parcalari(Path(cwd).resolve())
+    except (OSError, ValueError):
+        return True
+    if hedef[:len(kok)] != kok:
+        return False
+    goreli = hedef[len(kok):]
+    if any(goreli[:len(d)] == list(d) for d in ATOLYE_KORUNAN_DIZINLER):
+        return True
+    return len(goreli) == 1 and goreli[0] in ATOLYE_KORUNAN_DOSYALAR
+
+
+def _yazma_hedefleri(arac: str, girdi, cwd: Path) -> list:
+    """Bekçi'nin yazma aracı yol çıkarımı (yol alanları + yama başlıkları)."""
+    d = _YazmaDenetimi(cwd, "patch" in arac)
+    d.gez(girdi)
+    return list(d.yollar) + list(d.ret)
+
+
 class AjanYoneticisi:
     KURALLAR_YOLU = APP_DIR / "ajan-kurallar.json"
 
-    def __init__(self, yayinla):
+    def __init__(self, yayinla, atolye_yayinla=None):
         self._yayinla_cb = yayinla
+        self._atolye_cb = atolye_yayinla
         self._kilit = threading.RLock()
         self._yeni_kilidi = threading.Lock()
         self._kayit_kilidi = threading.Lock()
@@ -1090,11 +1130,21 @@ class AjanYoneticisi:
         self._mesaj = {}             # no -> tur boyunca biriken mesaj parçaları
         self._kullanim = {"used": 0, "size": 0}
         self.son_tur_sonucu = {}
+        self._atolye = {}            # Atölye session_id -> {"cwd","onay","metin","araclar","bilgi","iptal"}
+        self._atolye_tur = None      # çalışan Atölye turunun session_id'si
 
     # ---- yardımcılar ----
     def _yayinla(self, olay: dict) -> None:
         try:
             self._yayinla_cb(olay)
+        except Exception:
+            pass
+
+    def _atolye_yayinla(self, olay: dict) -> None:
+        if self._atolye_cb is None:
+            return
+        try:
+            self._atolye_cb(olay)
         except Exception:
             pass
 
@@ -1128,7 +1178,7 @@ class AjanYoneticisi:
         """Olayı ekrana yayınlar; kaydet ise (type -> tip) sohbet kaydına da yazar."""
         self._yayinla(olay)
         no = olay.get("no")
-        if kaydet and no is not None:
+        if kaydet and isinstance(no, int):   # Atölye olayları (no="atolye") kayda yazılmaz
             self._mesaj_bosalt(no)
             k = {("tip" if a == "type" else a): v for a, v in olay.items() if a != "no"}
             self._kayit_yaz(no, k)
@@ -1229,6 +1279,8 @@ class AjanYoneticisi:
             self._iptal.clear()
             self._tur = None
             self._aktif_no = None
+            self._atolye.clear()
+            self._atolye_tur = None
         self._durum_yayinla("baglaniyor")
         ist = None
         try:
@@ -1293,6 +1345,8 @@ class AjanYoneticisi:
             ist, self._istemci = self._istemci, None
             self._bekleyen.clear()
             self._tur = None
+            self._atolye.clear()
+            self._atolye_tur = None
             self._durum = "durdu"
         if ist is not None:
             ist.kapat()
@@ -1314,7 +1368,7 @@ class AjanYoneticisi:
 
     def tur_suruyor(self) -> bool:
         with self._kilit:
-            return self._tur is not None
+            return self._tur is not None or self._atolye_tur is not None
 
     def izin_bekliyor(self) -> bool:
         with self._kilit:
@@ -1408,13 +1462,13 @@ class AjanYoneticisi:
         if s is None:
             raise KeyError(no)
         with self._kilit:
-            if self._tur is not None:
+            if self._tur is not None or self._atolye_tur is not None:
                 raise RuntimeError("tur sürüyor")
             yuklu = s["session_id"] in self._yuklu
         if not yuklu:
             self.ac(no)   # bu süreçte yüklenmemiş oturum: önce session/load (hata -> RuntimeError)
         with self._kilit:
-            if self._tur is not None:
+            if self._tur is not None or self._atolye_tur is not None:
                 raise RuntimeError("tur sürüyor")
             self._tur = no
             self._aktif_no = no
@@ -1459,8 +1513,9 @@ class AjanYoneticisi:
             ist = self._istemci
             if no is not None:
                 self._iptal.add(no)
-            bekleyenler = list(self._bekleyen.values())
-            self._bekleyen.clear()
+            # yalnız sohbet izinleri; Atölye kartları Atölye turunun kendi durdur'una aittir
+            sohbet = [i for i, b in self._bekleyen.items() if b["no"] != "atolye"]
+            bekleyenler = [self._bekleyen.pop(i) for i in sohbet]
         s = self._sohbet(no) if no is not None else None
         if ist is not None and s is not None:
             ist.bildir("session/cancel", {"sessionId": s["session_id"]})
@@ -1472,9 +1527,12 @@ class AjanYoneticisi:
     # ---- izinler ----
     @staticmethod
     def _izin_olayi(istek_id: str, b: dict) -> dict:
-        return {"type": "ajan_izin", "no": b["no"], "istek_id": istek_id, "id": b["tid"], "arac": b["arac"],
-                "baslik": b["baslik"], "girdi": b["girdi"], "uyari": b["uyari"],
-                "hep_gizli": b["hep_gizli"]}
+        o = {"type": "ajan_izin", "no": b["no"], "istek_id": istek_id, "id": b["tid"], "arac": b["arac"],
+             "baslik": b["baslik"], "girdi": b["girdi"], "uyari": b["uyari"],
+             "hep_gizli": b["hep_gizli"]}
+        if "sid" in b:
+            o["sid"] = b["sid"]
+        return o
 
     @staticmethod
     def _secenek(secenekler, tur: str) -> "str | None":
@@ -1504,6 +1562,12 @@ class AjanYoneticisi:
         no = self._no_session(p.get("sessionId"))
         tc = p.get("toolCall") or {}
         tid = tc.get("toolCallId")
+        if no is None:
+            with self._kilit:
+                atolye = p.get("sessionId") in self._atolye
+            if atolye:
+                self._atolye_istek(ist, acp_id, secenekler, p.get("sessionId"), tc, nesil)
+                return
         s = self._sohbet(no) if no is not None else None
         if s is None:
             self._yanit_sec(ist, acp_id, secenekler, "reject_once")
@@ -1516,13 +1580,7 @@ class AjanYoneticisi:
             return
         with self._kilit:
             bilgi = (self._araclar.get((no, tid)) or {}) if tid else {}
-        baslik = tc.get("title") or bilgi.get("baslik") or ""
-        girdi = tc.get("rawInput") if tc.get("rawInput") is not None else bilgi.get("girdi")
-        # yalnızca gerçek _meta adları güvenilir; başlıktan türetilen ad "hep" için sayılmaz
-        ad_bildirim = str(bilgi.get("meta") or "")
-        ad_istek = _arac_adi_meta(tc)
-        arac = ad_istek or ad_bildirim or _ilk_kelime(baslik)
-        supheli = (not (ad_bildirim or ad_istek)) or bool(ad_bildirim and ad_istek and ad_bildirim != ad_istek)
+        baslik, girdi, arac, supheli, _ = self._arac_cozumle(tc, bilgi)
         with self._kilit:
             hep = set() if supheli or not arac else set(self._hep.get(no, ()))
         karar = degerlendir(arac, girdi if girdi is not None else {}, Path(s["klasor"]),
@@ -1558,7 +1616,19 @@ class AjanYoneticisi:
                 ist.yanitla(acp_id, {"outcome": {"outcome": "cancelled"}})
                 self._olay({"type": "ajan_karar", "no": no, "id": tid, "karar": "iptal"})
 
-    def izin_cevapla(self, istek_id: str, karar: str, no: "int | None" = None) -> bool:
+    @staticmethod
+    def _arac_cozumle(tc: dict, bilgi: dict):
+        """İzin isteği + önceki tool_call bildiriminden (baslik, girdi, arac, supheli, gercek_adlar)."""
+        baslik = tc.get("title") or bilgi.get("baslik") or ""
+        girdi = tc.get("rawInput") if tc.get("rawInput") is not None else bilgi.get("girdi")
+        # yalnızca gerçek _meta adları güvenilir; başlıktan türetilen ad "hep" için sayılmaz
+        ad_bildirim = str(bilgi.get("meta") or "")
+        ad_istek = _arac_adi_meta(tc)
+        arac = ad_istek or ad_bildirim or _ilk_kelime(baslik)
+        supheli = (not (ad_bildirim or ad_istek)) or bool(ad_bildirim and ad_istek and ad_bildirim != ad_istek)
+        return baslik, girdi, arac, supheli, [a for a in (ad_istek, ad_bildirim) if a]
+
+    def izin_cevapla(self, istek_id: str, karar: str, no: "int | str | None" = None) -> bool:
         if karar not in ("kabul", "hep", "ret"):
             return False
         with self._kilit:
@@ -1569,9 +1639,14 @@ class AjanYoneticisi:
             del self._bekleyen[istek_id]
             if karar == "hep" and not b["hep_gizli"] and b["arac"]:
                 self._hep.setdefault(b["no"], set()).add(str(b["arac"]).lower())
+            if "sid" in b:   # Atölye kartı: karar yanıttan önce tur sonucuna yazılır
+                self._atolye_karar_yaz(b["sid"], b["tid"], "ret" if karar == "ret" else "kabul")
         self._yanit_sec(ist, b["acp_id"], b["secenekler"], "reject_once" if karar == "ret" else "allow_once")
         self._olay({"type": "ajan_karar", "no": b["no"], "id": b["tid"],
                     "karar": "ret" if karar == "ret" else "kabul"})
+        if "sid" in b:
+            self._atolye_yayinla({"tip": "karar", "sid": b["sid"], "id": b["tid"],
+                                  "karar": "ret" if karar == "ret" else "kabul"})
         return True
 
     # ---- bildirimler ----
@@ -1600,6 +1675,12 @@ class AjanYoneticisi:
         no = self._no_session(sid)
         u = p.get("update") or {}
         tur = u.get("sessionUpdate")
+        if no is None and tur:
+            with self._kilit:
+                atolye = sid in self._atolye
+            if atolye:
+                self._atolye_guncelle(sid, tur, u)
+                return
         if no is None or not tur:
             return
         if tur == "agent_message_chunk":
@@ -1623,19 +1704,7 @@ class AjanYoneticisi:
             tid = u.get("toolCallId")
             with self._kilit:
                 bilgi = self._araclar.setdefault((no, tid), {"arac": "", "meta": "", "girdi": None, "baslik": "", "cikti": ""})
-                chunks = ((((u.get("_meta") or {}).get("toolNotification") or {}).get("params") or {})
-                          .get("chunks") or [])
-                for c in chunks:
-                    if isinstance(c, dict):
-                        bilgi["cikti"] += str(c.get("output") or "")
-                metinler = []
-                for c in u.get("content") or []:
-                    ic = c.get("content") if isinstance(c, dict) else None
-                    if isinstance(ic, dict) and ic.get("type") == "text":
-                        metinler.append(str(ic.get("text") or ""))
-                if metinler:
-                    bilgi["cikti"] = "".join(metinler)
-                cikti = bilgi["cikti"]
+                cikti = self._cikti_biriktir(bilgi, u)
             durum = u.get("status") or "in_progress"
             self._olay({"type": "ajan_arac", "no": no, "id": tid, "durum": durum, "cikti": cikti},
                        kaydet=durum in ("completed", "failed"))
@@ -1654,3 +1723,259 @@ class AjanYoneticisi:
                     self._sohbetler_kaydet()
                 except OSError:
                     pass
+
+    @staticmethod
+    def _cikti_biriktir(bilgi: dict, u: dict) -> str:
+        """tool_call_update'teki akış parçalarını / son metni bilgi["cikti"]ye işler (kilit altında)."""
+        chunks = ((((u.get("_meta") or {}).get("toolNotification") or {}).get("params") or {})
+                  .get("chunks") or [])
+        for c in chunks:
+            if isinstance(c, dict):
+                bilgi["cikti"] += str(c.get("output") or "")
+        metinler = []
+        for c in u.get("content") or []:
+            ic = c.get("content") if isinstance(c, dict) else None
+            if isinstance(ic, dict) and ic.get("type") == "text":
+                metinler.append(str(ic.get("text") or ""))
+        if metinler:
+            bilgi["cikti"] = "".join(metinler)
+        return bilgi["cikti"]
+
+    # ---- Atölye oturumları ----
+    # Atölye, planlayıcı/kodlayıcı/düzeltici için ayrı ACP oturumları açar. Bunlar sohbet listesine
+    # girmez, kayıt/klasör almaz; cwd proje klasörüdür. Bir anda tek tur (sohbet ya da Atölye).
+    ATOLYE_IPTAL_TOLERANSI = 10.0   # session/cancel sonrası ajanın turu kapatması için beklenen süre (sn)
+    ATOLYE_SHELL_NEDENI = "Atölye'de komut çalıştırılmaz; derlemeyi Atölye yapar"
+    ATOLYE_KORUNAN_NEDENI = "Atölye'nin korunan dosyalarına yazma (.atolye, gradle/wrapper, gradlew)"
+
+    def atolye_oturumu(self, cwd: Path, onay_modu: bool = False) -> str:
+        ist = self._istemci_al()
+        cwd = Path(cwd).resolve()
+        sonuc = ist.istek_gonder("session/new", {"cwd": str(cwd), "mcpServers": []}, 60)
+        sid = sonuc["sessionId"]
+        with self._kilit:
+            self._atolye[sid] = {"cwd": cwd, "onay": bool(onay_modu), "metin": [], "araclar": {},
+                                 "bilgi": {}, "iptal": False, "politika": "atolye"}
+        return sid
+
+    def atolye_kapat(self, sid: str) -> None:
+        with self._kilit:
+            a = self._atolye.pop(sid, None)
+            calisiyor = self._atolye_tur == sid
+            ist = self._istemci
+            artik = self._atolye_bekleyen_al(sid)
+        if a is None:
+            return
+        if calisiyor and ist is not None:
+            ist.bildir("session/cancel", {"sessionId": sid})
+        self._atolye_bekleyen_iptal(ist, sid, artik)
+
+    def atolye_istem(self, sid: str, metin: str, zaman_asimi: float = 1800,
+                     durdur: "threading.Event | None" = None) -> dict:
+        ist = self._istemci_al()
+        with self._kilit:
+            a = self._atolye.get(sid)
+            if a is None:
+                raise KeyError(sid)
+            if self._tur is not None or self._atolye_tur is not None:
+                raise RuntimeError("tur sürüyor")
+            self._atolye_tur = sid
+            a.update(metin=[], araclar={}, bilgi={}, iptal=False)
+            nesil = self._nesil
+        sonuc, bitti = {}, threading.Event()
+
+        def calis():
+            try:
+                sonuc["r"] = ist.istek_gonder("session/prompt", {
+                    "sessionId": sid, "prompt": [{"type": "text", "text": metin}]}, None)
+            except Exception as e:
+                sonuc["hata"] = str(e) or "beklenmeyen hata"
+            finally:
+                bitti.set()
+        iptal_neden, tolerans = None, None
+        try:
+            threading.Thread(target=calis, daemon=True).start()
+            son = time.monotonic() + max(0.0, float(zaman_asimi))
+            while not bitti.wait(0.05):
+                if iptal_neden is None:
+                    if durdur is not None and durdur.is_set():
+                        iptal_neden = "durduruldu"
+                    elif time.monotonic() >= son:
+                        iptal_neden = "zaman aşımı"
+                    if iptal_neden:
+                        self._atolye_iptal(ist, sid)
+                        tolerans = time.monotonic() + self.ATOLYE_IPTAL_TOLERANSI
+                elif time.monotonic() >= tolerans:
+                    break   # ajan iptali kapatmadı: yine de dön (geç gelen yanıt yok sayılır)
+        finally:
+            with self._kilit:
+                if nesil == self._nesil and self._atolye_tur == sid:
+                    self._atolye_tur = None
+                a = self._atolye.get(sid)
+                toplam = "".join(a["metin"]) if a else ""
+                araclar = [dict(v) for v in a["araclar"].values()] if a else []
+                artik = self._atolye_bekleyen_al(sid)
+                if sonuc.get("r") is not None and nesil == self._nesil:
+                    self.son_tur_sonucu = sonuc["r"]
+            self._atolye_bekleyen_iptal(ist, sid, artik)
+        out = {"metin": toplam, "stopReason": "", "araclar": araclar}
+        if iptal_neden:
+            out["stopReason"] = "cancelled"
+            if iptal_neden == "zaman aşımı":
+                out["hata"] = "zaman aşımı"
+        elif "hata" in sonuc:
+            out["stopReason"], out["hata"] = "hata", sonuc["hata"]
+        else:
+            out["stopReason"] = (sonuc.get("r") or {}).get("stopReason") or "end_turn"
+        return out
+
+    def _atolye_iptal(self, ist, sid: str) -> None:
+        with self._kilit:
+            a = self._atolye.get(sid)
+            if a is not None:
+                a["iptal"] = True
+            artik = self._atolye_bekleyen_al(sid)
+        ist.bildir("session/cancel", {"sessionId": sid})
+        self._atolye_bekleyen_iptal(ist, sid, artik)
+
+    def _atolye_bekleyen_al(self, sid: str) -> list:
+        """Bu Atölye oturumunun açık izin kartlarını sözlükten çıkarır (kilit altında çağrılır)."""
+        with self._kilit:
+            return [self._bekleyen.pop(i) for i in [i for i, b in self._bekleyen.items() if b.get("sid") == sid]]
+
+    def _atolye_bekleyen_iptal(self, ist, sid: str, bekleyenler: list) -> None:
+        for b in bekleyenler:
+            self._atolye_karar_yaz(sid, b["tid"], "iptal")
+            if ist is not None:
+                ist.yanitla(b["acp_id"], {"outcome": {"outcome": "cancelled"}})
+            self._olay({"type": "ajan_karar", "no": "atolye", "id": b["tid"], "karar": "iptal"}, kaydet=False)
+            self._atolye_yayinla({"tip": "karar", "sid": sid, "id": b["tid"], "karar": "iptal"})
+
+    def _atolye_iptal_mi(self, sid: str) -> bool:
+        with self._kilit:
+            a = self._atolye.get(sid)
+            return a is None or a["iptal"] or self._atolye_tur != sid
+
+    def _atolye_arac(self, sid: str, tid, arac: str = "", baslik: str = "") -> None:
+        """Turun araç listesine kayıt (yoksa açar; bilinen ad/başlık boşsa doldurur)."""
+        with self._kilit:
+            a = self._atolye.get(sid)
+            if a is None or self._atolye_tur != sid:
+                return
+            k = a["araclar"].setdefault(tid, {"arac": "", "baslik": "", "karar": ""})
+            if arac:
+                k["arac"] = arac
+            if baslik and not k["baslik"]:
+                k["baslik"] = baslik
+
+    def _atolye_karar_yaz(self, sid: str, tid, karar: str) -> None:
+        with self._kilit:
+            a = self._atolye.get(sid)
+            if a is not None and tid in a["araclar"]:
+                a["araclar"][tid]["karar"] = karar
+
+    def _atolye_istek(self, ist, acp_id, secenekler, sid: str, tc: dict, nesil: int) -> None:
+        """Atölye politikası: Bekçi ret > shell > korunan yol > (uyarısız ve onay kapalı) otomatik kabul >
+        kullanıcıya kart. Hiçbir zaman allow_always/reject_always seçilmez."""
+        tid = tc.get("toolCallId")
+        with self._kilit:
+            a = self._atolye.get(sid)
+            bilgi = dict(a["bilgi"].get(tid) or {}) if (a is not None and tid) else {}
+            cwd, onay = (a["cwd"], a["onay"]) if a is not None else (None, True)
+        if a is None:
+            self._yanit_sec(ist, acp_id, secenekler, "reject_once")
+            return
+        baslik, girdi, arac, supheli, adlar = self._arac_cozumle(tc, bilgi)
+        self._atolye_arac(sid, tid, arac, baslik)
+        if self._atolye_iptal_mi(sid):
+            ist.yanitla(acp_id, {"outcome": {"outcome": "cancelled"}})
+            self._atolye_karar_yaz(sid, tid, "iptal")
+            self._atolye_yayinla({"tip": "karar", "sid": sid, "id": tid, "karar": "iptal"})
+            return
+        girdi_ = girdi if girdi is not None else {}
+        karar = degerlendir(arac, girdi_, cwd, self._kurallar or {}, set())
+        adlar_k = [str(x).lower() for x in adlar + [arac]]
+        tur_k = str(tc.get("kind") or bilgi.get("kind") or "").lower()
+        shell = any("shell" in x for x in adlar_k) or tur_k == "execute" or "shell" in tur_k
+        korunan = any(_yazma_araci_mi(x) for x in adlar_k) and any(
+            atolye_korunan_mu(y, cwd) for y in _yazma_hedefleri(arac.lower(), girdi_, cwd))
+        uyari = karar.uyari or ("Araç adı doğrulanamadı" if supheli else None)
+        sonuc, neden = None, ""
+        if karar.tur == "ret":
+            sonuc, neden = "otomatik_ret", karar.neden
+        elif shell:
+            sonuc, neden = "otomatik_ret", self.ATOLYE_SHELL_NEDENI
+        elif korunan:
+            sonuc, neden = "otomatik_ret", self.ATOLYE_KORUNAN_NEDENI
+        elif not uyari and not onay:
+            sonuc = "otomatik_kabul"
+        if sonuc:
+            with self._kilit:   # iptal ile yarış: karar + yanıt aynı kilit altında
+                if nesil != self._nesil or self._kapali:
+                    return
+                if self._atolye_iptal_mi(sid):
+                    ist.yanitla(acp_id, {"outcome": {"outcome": "cancelled"}})
+                    sonuc, neden = "iptal", ""
+                else:
+                    # karar yanıttan önce yazılır: tur sonucu anlık görüntüsü kararı kaçırmasın
+                    self._atolye_karar_yaz(sid, tid, sonuc)
+                    self._yanit_sec(ist, acp_id, secenekler,
+                                    "allow_once" if sonuc == "otomatik_kabul" else "reject_once")
+            if sonuc == "iptal":
+                self._atolye_karar_yaz(sid, tid, "iptal")
+            olay = {"tip": "karar", "sid": sid, "id": tid, "karar": sonuc}
+            if neden:
+                olay["neden"] = neden
+            self._atolye_yayinla(olay)
+            return
+        istek_id = uuid.uuid4().hex
+        b = {"acp_id": acp_id, "secenekler": secenekler, "no": "atolye", "sid": sid, "tid": tid,
+             "arac": arac, "baslik": baslik, "girdi": girdi, "uyari": uyari, "hep_gizli": True}
+        iptal = False
+        with self._kilit:
+            if nesil != self._nesil or self._kapali or self._durum == "hata":
+                return
+            if self._atolye_iptal_mi(sid):
+                iptal = True
+            else:
+                self._bekleyen[istek_id] = b
+                self._olay(self._izin_olayi(istek_id, b), kaydet=False)
+        if iptal:
+            ist.yanitla(acp_id, {"outcome": {"outcome": "cancelled"}})
+            self._atolye_karar_yaz(sid, tid, "iptal")
+            self._atolye_yayinla({"tip": "karar", "sid": sid, "id": tid, "karar": "iptal"})
+
+    def _atolye_guncelle(self, sid: str, tur: str, u: dict) -> None:
+        if tur == "agent_message_chunk":
+            metin = (u.get("content") or {}).get("text") or ""
+            if metin:
+                with self._kilit:
+                    a = self._atolye.get(sid)
+                    if a is not None and self._atolye_tur == sid:
+                        a["metin"].append(metin)
+                self._atolye_yayinla({"tip": "mesaj", "sid": sid, "metin": metin})
+        elif tur == "tool_call":
+            tid = u.get("toolCallId")
+            baslik = u.get("title") or ""
+            meta = _arac_adi_meta(u)
+            arac = meta or _ilk_kelime(baslik)
+            girdi = u.get("rawInput")
+            with self._kilit:
+                a = self._atolye.get(sid)
+                if a is not None:
+                    a["bilgi"][tid] = {"arac": arac, "meta": meta, "girdi": girdi, "baslik": baslik,
+                                       "kind": u.get("kind") or "", "cikti": ""}
+            self._atolye_arac(sid, tid, arac, baslik)
+            self._atolye_yayinla({"tip": "arac", "sid": sid, "id": tid, "arac": arac, "baslik": baslik,
+                                  "girdi": girdi, "durum": "pending"})
+        elif tur == "tool_call_update":
+            tid = u.get("toolCallId")
+            with self._kilit:
+                a = self._atolye.get(sid)
+                if a is None:
+                    return
+                bilgi = a["bilgi"].setdefault(tid, {"arac": "", "meta": "", "girdi": None, "baslik": "",
+                                                    "kind": "", "cikti": ""})
+                cikti = self._cikti_biriktir(bilgi, u)
+            self._atolye_yayinla({"tip": "arac", "sid": sid, "id": tid, "durum": u.get("status") or "in_progress",
+                                  "cikti": cikti})

@@ -774,50 +774,52 @@ def calismalari_oku(folder: Path, zorla=False):
         return v
 
 
+def _ps_diyalog(script, degerler):
+    """Diyalog betiğini çalıştırır. İstekten gelen metinler betiğe ASLA gömülmez (PowerShell ’ ‘ gibi
+    Unicode tırnakları da tırnak sayar): ortam değişkeni olarak geçer, betik $env:HS_... ile okur."""
+    env = dict(os.environ)
+    env.update({k: str(v).replace("\0", "") for k, v in degerler.items()})
+    out = subprocess.run(
+        ["powershell", "-NoProfile", "-STA", "-Command", script],
+        capture_output=True,
+        timeout=600,
+        creationflags=NO_WINDOW,
+        env=env,
+    )
+    yol = out.stdout.decode("utf-8", "replace").strip()
+    return yol or None
+
+
 def klasor_sec_dialog(baslik="Klasör seçin", baslangic=""):
     script = (
         "Add-Type -AssemblyName System.Windows.Forms;"
         "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
         "$f=New-Object System.Windows.Forms.FolderBrowserDialog;"
-        f"$f.Description='{baslik.replace(chr(39), '')}';"
+        "$f.Description=$env:HS_DIYALOG_BASLIK;"
         "$f.UseDescriptionForTitle=$true;$f.ShowNewFolderButton=$true;"
-        + (f"$f.SelectedPath='{baslangic.replace(chr(39), '')}';" if baslangic else "")
-        + "$o=New-Object System.Windows.Forms.Form -Property @{TopMost=$true};"
+        "if($env:HS_DIYALOG_BASLANGIC){$f.SelectedPath=$env:HS_DIYALOG_BASLANGIC};"
+        "$o=New-Object System.Windows.Forms.Form -Property @{TopMost=$true};"
         "if($f.ShowDialog($o) -eq 'OK'){Write-Output $f.SelectedPath}"
     )
-    out = subprocess.run(
-        ["powershell", "-NoProfile", "-STA", "-Command", script],
-        capture_output=True,
-        timeout=600,
-        creationflags=NO_WINDOW,
-    )
-    yol = out.stdout.decode("utf-8", "replace").strip()
-    return yol or None
+    return _ps_diyalog(script, {"HS_DIYALOG_BASLIK": baslik or "", "HS_DIYALOG_BASLANGIC": baslangic or ""})
 
 
 GGUF_FILTRESI = "GGUF modelleri (*.gguf)|*.gguf"
 
 
-def dosya_sec_dialog(baslik="Dosya seçin", filtre=GGUF_FILTRESI):
-    temiz = lambda s: str(s).replace("'", "").replace("\r", " ").replace("\n", " ")  # noqa: E731
+def dosya_sec_dialog(baslik="Dosya seçin"):
+    """Süzgeç her zaman sabit GGUF_FILTRESI'dir (istemciden alınmaz)."""
     script = (
         "Add-Type -AssemblyName System.Windows.Forms;"
         "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
         "$f=New-Object System.Windows.Forms.OpenFileDialog;"
-        f"$f.Title='{temiz(baslik)}';"
-        f"$f.Filter='{temiz(filtre)}';"
+        "$f.Title=$env:HS_DIYALOG_BASLIK;"
+        f"$f.Filter='{GGUF_FILTRESI}';"
         "$f.Multiselect=$false;$f.CheckFileExists=$true;"
         "$o=New-Object System.Windows.Forms.Form -Property @{TopMost=$true};"
         "if($f.ShowDialog($o) -eq 'OK'){Write-Output $f.FileName}"
     )
-    out = subprocess.run(
-        ["powershell", "-NoProfile", "-STA", "-Command", script],
-        capture_output=True,
-        timeout=600,
-        creationflags=NO_WINDOW,
-    )
-    yol = out.stdout.decode("utf-8", "replace").strip()
-    return yol or None
+    return _ps_diyalog(script, {"HS_DIYALOG_BASLIK": baslik or ""})
 
 
 # ---------------------------------------------------------------- iş başlatma
@@ -1212,11 +1214,10 @@ class Handler(BaseHTTPRequestHandler):
                 ayarlari_yaz(AYARLAR)
                 self._json(200, {"ok": True, "klasor_durum": klasor_durumu(p)})
             elif path == "/api/klasor-sec":
-                yol = klasor_sec_dialog(body.get("baslik") or "Klasör seçin", body.get("baslangic") or "")
+                yol = klasor_sec_dialog(str(body.get("baslik") or "Klasör seçin"), str(body.get("baslangic") or ""))
                 self._json(200, {"yol": yol})
             elif path == "/api/dosya-sec":
-                yol = dosya_sec_dialog(str(body.get("baslik") or "Dosya seçin"),
-                                       str(body.get("filtre") or GGUF_FILTRESI))
+                yol = dosya_sec_dialog(str(body.get("baslik") or "Dosya seçin"))  # filtre yok sayılır
                 self._json(200, {"yol": yol})
             elif path == "/api/model-ekle":
                 folder = aktif_klasor()

@@ -24,8 +24,23 @@ def _onek_zinciri(s: str) -> str:
     return s[0] + r
 
 
-# git'in alt komuttan önceki genel seçenekleri: -C yol, -c a=b, -P, --no-pager, --git-dir=.git, --git-dir .git
-_GIT = r"git(?:\s+-[^\s;&|]*(?:\s+[^\s;&|-][^\s;&|]*)?)*?\s+"
+# git'in alt komuttan önceki genel seçenekleri: -C yol, -c a=b, -P, --no-pager, --git-dir=.git, --git-dir .git;
+# seçenek ve argümanları tırnaklı olabilir (-C "my dir", -c x='a b'); git.exe de olur.
+_TIRNAK = r""""[^"\n]*"|'[^'\n]*'"""
+_GIT = (r"git(?:\.exe)?(?:\s+-(?:" + _TIRNAK + r"""|[^\s;&|"'])*"""
+        r"(?:\s+(?:" + _TIRNAK + r"""|[^\s;&|"'-])(?:""" + _TIRNAK + r"""|[^\s;&|"'])*)?)*?\s+""")
+_GIT_V2 = r"git(?:\s+-[^\s;&|]*(?:\s+[^\s;&|-][^\s;&|]*)?)*?\s+"
+
+
+def _git_kurallari(g):
+    return (
+        g + r"clean", g + r"reset\b[^;&|\n]*--hard",
+        g + r"push\b[^;&|\n]*(\s-f\b|--force|--mirror|--prune|\s\+|--delete|\s-d\b|\s:\S)[^;&|\n]*",
+        g + r"branch\b[^;&|\n]*\s(?-i:-[a-zA-Z]*D[a-zA-Z]*)",
+        g + r"branch\b(?=[^;&|\n]*\s(?-i:-[a-zA-Z]*d[a-zA-Z]*|--delete)(?![\w-]))"
+        r"(?=[^;&|\n]*\s(?-i:-[a-zA-Z]*f[a-zA-Z]*|--force)(?![\w-]))",
+    )
+
 
 # Önceki sürümlerin varsayılan desenleri: kullanıcının kural dosyasında görülürse yenileriyle değiştirilir.
 ESKI_VARSAYILAN_DESENLER = (
@@ -34,7 +49,7 @@ ESKI_VARSAYILAN_DESENLER = (
     r"git\s+(?:-\w\s+\S+\s+)*branch\b[^;&|\n]*\s(?-i:-[a-zA-Z]*D[a-zA-Z]*)",
     r"git\s+(?:-\w\s+\S+\s+)*branch\b(?=[^;&|\n]*\s(?-i:-[a-zA-Z]*d[a-zA-Z]*|--delete)(?![\w-]))"
     r"(?=[^;&|\n]*\s(?-i:-[a-zA-Z]*f[a-zA-Z]*|--force)(?![\w-]))",
-)
+) + _git_kurallari(_GIT_V2)
 
 VARSAYILAN_KURALLAR = {
     "kara_liste": [
@@ -43,11 +58,7 @@ VARSAYILAN_KURALLAR = {
         r"diskpart", r"reg(\.exe)?\s+delete", r"remove-itemproperty",
         r"cipher\s+/w", r"takeown", r"icacls",
         r"shutil\.rmtree", r"os\.(remove|unlink|rmdir|removedirs)", r"\.unlink\(", r"\.rmdir\(",
-        r"rimraf", r"\.rmtree\(", _GIT + r"clean", _GIT + r"reset\b[^;&|\n]*--hard",
-        _GIT + r"push\b[^;&|\n]*(\s-f\b|--force|--mirror|--prune|\s\+|--delete|\s-d\b|\s:\S)[^;&|\n]*",
-        _GIT + r"branch\b[^;&|\n]*\s(?-i:-[a-zA-Z]*D[a-zA-Z]*)",
-        _GIT + r"branch\b(?=[^;&|\n]*\s(?-i:-[a-zA-Z]*d[a-zA-Z]*|--delete)(?![\w-]))"
-        r"(?=[^;&|\n]*\s(?-i:-[a-zA-Z]*f[a-zA-Z]*|--force)(?![\w-]))",
+        r"rimraf", r"\.rmtree\(", *_git_kurallari(_GIT),
         r"set-executionpolicy", r"shutdown", r"bcdedit", r"vssadmin",
         r"\[(System\.)?IO\.(File|Directory)\]::Delete", r"::Delete\(", r"\.Delete\(", r"(?:%|foreach(?:-object)?)\s+Delete", r"robocopy\b[^;&|]*/(MIR|PURGE)",
         r"restart-computer", r"stop-computer", r"clear-content", r"invoke-expression",

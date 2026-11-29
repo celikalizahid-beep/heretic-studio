@@ -688,13 +688,29 @@ class BekciTestleri(unittest.TestCase):
         for komut in ["git --no-pager clean -fdx", "git -P push --force origin main",
                       "git --git-dir=.git reset --hard HEAD~3",
                       "python -c \"import shutil as s; s.rmtree('.')\"",
-                      "git --git-dir .git branch -D x", "git -C . -P push origin :dal"]:
+                      "git --git-dir .git branch -D x", "git -C . -P push origin :dal",
+                      'git -C "my dir" clean -fdx', "git -C 'my dir' clean -fdx",
+                      'git -c "user.name=a b" reset --hard', "git -c x='a b' clean -f",
+                      "git.exe clean -fdx", "git.exe push --force", "GIT.EXE -C . reset --hard",
+                      'git --git-dir="a b/.git" clean -f', '"C:\\Program Files\\Git\\bin\\git.exe" clean -fdx']:
             with self.subTest(komut=komut):
                 self.assertEqual(self.shell(komut, hep={"shell"}).tur, "ret")
         for komut in ["git commit -m \"clean up\"", "git -P log --grep reset", "git --no-pager branch -d x",
-                      "git -P push origin main"]:
+                      "git -P push origin main", "git branch -d x", "git.exe commit -m 'reset --hard notu'",
+                      'git -C "my dir" status']:
             with self.subTest(komut=komut):
                 self.assertNotEqual(self.shell(komut, hep={"shell"}).tur, "ret")
+        for komut in ["git commit -m \"clean up\"", "git branch -d x"]:
+            with self.subTest(komut=komut):
+                self.assertEqual(self.shell(komut, hep={"shell"}).tur, "kabul")
+
+    def test_git_deseni_geri_izleme_patlamaz(self):
+        import time
+        for komut in ["git " + "-c a=b " * 300 + "status", "git " + '-C "x y" ' * 300 + "log",
+                      "git " + "-" * 3000, "git " + "'a" * 2000]:
+            t0 = time.monotonic()
+            self.shell(komut, hep={"shell"})
+            self.assertLess(time.monotonic() - t0, 2.0)
 
     def test_eski_varsayilan_kurallar_dosyasi_yukseltilir(self):
         yol = self.tmp / "eski.json"

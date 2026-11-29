@@ -575,12 +575,34 @@ class SonDuzeltmeler(SunucuTemel):
         with mock.patch.object(sunucu, "dosya_sec_dialog", return_value="C:\\m\\a.gguf") as d:
             kod, v = self.post("/api/dosya-sec", {"baslik": "GGUF seçin", "filtre": "X (*.x)|*.x"})
         self.assertEqual((kod, v), (200, {"yol": "C:\\m\\a.gguf"}))
-        d.assert_called_once_with("GGUF seçin", "X (*.x)|*.x")
+        d.assert_called_once_with("GGUF seçin")  # istemcinin filtresi yok sayılır
         with mock.patch.object(sunucu, "dosya_sec_dialog", return_value=None) as d:
             kod, v = self.post("/api/dosya-sec", {})
         self.assertEqual((kod, v), (200, {"yol": None}))
-        d.assert_called_once_with("Dosya seçin", sunucu.GGUF_FILTRESI)
+        d.assert_called_once_with("Dosya seçin")
         self.assertEqual(sunucu.GGUF_FILTRESI, "GGUF modelleri (*.gguf)|*.gguf")
+
+    def test_diyaloglar_istek_metnini_betige_gommez(self):
+        kotu = "a\u2019;Write-Output INJECTED;\u2019'\"$(calc)`"
+        cagri = []
+
+        def sahte_run(komut, **k):
+            cagri.append((komut, k))
+            return mock.Mock(stdout="C:\\x\\a.gguf\r\n".encode("utf-8"))
+        with mock.patch.object(sunucu.subprocess, "run", side_effect=sahte_run):
+            kod, v = self.post("/api/dosya-sec", {"baslik": kotu, "filtre": kotu})
+            self.assertEqual((kod, v), (200, {"yol": "C:\\x\\a.gguf"}))
+            kod, v = self.post("/api/klasor-sec", {"baslik": kotu, "baslangic": kotu + "2"})
+            self.assertEqual(kod, 200)
+        self.assertEqual(len(cagri), 2)
+        for komut, k in cagri:
+            betik = komut[-1]
+            self.assertNotIn("INJECTED", betik)
+            self.assertNotIn("\u2019", betik)
+            self.assertNotIn("calc", betik)
+            self.assertEqual(k["env"]["HS_DIYALOG_BASLIK"], kotu)
+        self.assertIn("$f.Filter='GGUF modelleri (*.gguf)|*.gguf'", cagri[0][0][-1])
+        self.assertEqual(cagri[1][1]["env"]["HS_DIYALOG_BASLANGIC"], kotu + "2")
 
     def test_ajan_baslat_goose_yoksa_motoru_baslatmaz(self):
         (self.tmp / "a.gguf").write_bytes(b"0")

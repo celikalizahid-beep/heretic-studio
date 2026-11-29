@@ -1083,7 +1083,11 @@ def _atolye_goreli(yol: str, cwd: Path):
     kok = _yol_parcalari(Path(cwd).resolve())
     if hedef[:len(kok)] != kok:
         return None
-    return hedef[len(kok):]
+    goreli = hedef[len(kok):]
+    if goreli and ":" in goreli[-1]:   # NTFS akışı (ad:akış[:tür], ör. "local.properties::$DATA") = aynı dosya
+        ad = goreli[-1].split(":", 1)[0].rstrip(". ")
+        goreli = goreli[:-1] + [ad] if ad else goreli[:-1]
+    return goreli
 
 
 def atolye_korunan_mu(yol: str, cwd: Path) -> bool:

@@ -835,6 +835,35 @@ class AtolyeAkisTesti(unittest.TestCase):
                       "   > Could not find com.olmayan:kutuphane:1.0."):
             self.assertFalse(atolye.altyapi_hatasi_mi(metin), metin)
 
+    def test_kod_hatasindaki_ag_adlari_altyapi_sayilmaz(self):
+        kt = "e: file:///C:/P/app/src/main/java/com/heretic/x/MainActivity.kt"
+        for metin in (f"{kt}:42:18 Unresolved reference 'UnknownHostException'.\n"
+                      "> Task :app:compileDebugKotlin FAILED\nFAILURE: Build failed with an exception.",
+                      f"{kt}:7:8 Unresolved reference 'SSLHandshakeException'.\n"
+                      "> Task :app:compileDebugKotlin FAILED",
+                      "> Task :app:compileDebugJavaWithJavac FAILED\nConnection refused in a string literal",
+                      "Could not resolve androidx.foo:bar:2.0.\n> No matching variant of androidx.foo:bar:2.0 was found.",
+                      "Could not resolve com.x:y:1.0.\n  Dependency requires at least JVM runtime version 21.",
+                      "Could not resolve all files\n  > Dependency 'androidx.core:core:1.17.0' requires 'compileSdk'"
+                      " to be set to 36 or higher (minCompileSdk)"):
+            self.assertFalse(atolye.altyapi_hatasi_mi(metin), metin)
+        for metin in ("> Could not GET 'https://dl.google.com/dl/android/maven2/x.pom'.\n"
+                      "   > java.net.UnknownHostException: dl.google.com",
+                      "javax.net.ssl.SSLHandshakeException: PKIX path building failed",
+                      "java.net.ConnectException: Connection refused"):
+            self.assertTrue(atolye.altyapi_hatasi_mi(metin), metin)
+
+    def test_kod_hatasi_duzelticiye_gider(self):
+        self.sicak_onbellek()
+        sayac = self.tmp / "sayac.txt"
+        self.gradlew(f'if exist "{sayac}" goto ok', f'echo 1> "{sayac}"',
+                     "echo " + HATA_SATIRI.replace("Unresolved reference: foo", "Unresolved reference 'UnknownHostException'."),
+                     "echo > Task :app:compileDebugKotlin FAILED", "exit /b 1", ":ok", *BASARI)
+        self.baslat([self.plan_cevabi(), [u("tamam")]])
+        self.calistir()
+        self.assertEqual(self.a.durum()["asama"], "bitti", self.a.durum())
+        self.assertEqual(len(self.istemler), 4)   # düzeltici çalıştı
+
     def test_zaman_asimi_duzeltici_calismaz(self):
         self.sicak_onbellek()
         self.a.DERLEME_ZAMAN_ASIMI = 1

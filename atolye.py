@@ -204,20 +204,30 @@ def gradle_onbellek_hazir() -> bool:
     return False
 
 
-_AG_DESEN = re.compile(
-    r"Could not GET|Could not HEAD|Could not download|Could not get resource|UnknownHostException|"
-    r"No such host is known|Connection refused|Connection reset|Connection timed out|connect timed out|"
-    r"Read timed out|PKIX path building failed|SSLHandshakeException|Network is unreachable|"
-    r"Exception in thread \"main\" java\.net", re.IGNORECASE)
+_AG_DESEN = re.compile(   # paket adlarına bağlı: koddaki çıplak sınıf adları (Unresolved reference ...) eşleşmez
+    r"Could not (?:GET|HEAD) '|Could not download |Could not get resource '|"
+    r"java\.net\.(?:UnknownHostException|ConnectException|NoRouteToHostException|SocketTimeoutException|"
+    r"SocketException|UnknownServiceException)|javax\.net\.ssl\.SSL\w*Exception|"
+    r"PKIX path building failed|No such host is known|Connection refused|Connection reset|connect timed out|"
+    r"Read timed out|Network is unreachable|Exception in thread \"main\" java\.net")
+# derleyici hatası ya da derleme görevi başarısız: kod hatasıdır, düzeltici çalışmalı
+_KOD_HATASI_DESEN = re.compile(
+    r"^e: |^\S.*\.(?:kt|java):\d+: error:|> Task :\S*:compile\S*(?:Kotlin|JavaWithJavac)\S* FAILED|"
+    r"Execution failed for task ':\S*:compile\S*(?:Kotlin|JavaWithJavac)\S*'", re.MULTILINE)
+# "Could not resolve" ama sebep sürüm/uyumluluk: kod (bağımlılık) hatası
+_COZUM_KOD_DESEN = re.compile(r"Could not find |No matching variant|requires at least|minCompileSdk|"
+                              r"Dependency requires|Dependency '[^']*' requires")
 
 
 def altyapi_hatasi_mi(cikti: str) -> bool:
     """Derleme hatası kod yerine ağ/depo/wrapper kaynaklı mı? (düzeltici ajan bunu çözemez)"""
     c = cikti or ""
+    if _KOD_HATASI_DESEN.search(c):
+        return False
     if _AG_DESEN.search(c):
         return True
-    # "Could not resolve" + "Could not find x" = olmayan kütüphane (kod hatası, düzeltilebilir)
-    if re.search(r"Could not resolve", c, re.IGNORECASE) and not re.search(r"Could not find ", c):
+    # "Could not resolve" + "Could not find x"/varyant/sürüm şartı = kod (bağımlılık) hatası, düzeltilebilir
+    if re.search(r"Could not resolve", c, re.IGNORECASE) and not _COZUM_KOD_DESEN.search(c):
         return True
     # wrapper dağıtımı indirilirken (Gradle hiç başlamadan) biten derleme
     return "services.gradle.org" in c and "> Task" not in c and "BUILD " not in c

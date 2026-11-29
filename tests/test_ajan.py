@@ -860,7 +860,10 @@ class AjanTestleri(unittest.TestCase):
         evet = ["app/build.gradle.kts", "build.gradle", "settings.gradle", "SETTINGS.GRADLE.KTS",
                 "gradle.properties", "local.properties", "gradle/libs.versions.toml",
                 "buildSrc/x/y.kt", str(p / "app" / "build.gradle.kts")]
-        hayir = ["app/src/main/A.kt", "README.md", "app/libs.toml", "app/gradle.kt"]
+        evet += ["local.properties::$DATA", "app/new.gradle.kts::$DATA", "build.gradle:gizli",
+                 "gradle.properties:x:$DATA"]
+        self.assertTrue(ajan.atolye_korunan_mu("gradlew::$DATA", p))
+        hayir = ["app/src/main/A.kt", "README.md", "app/libs.toml", "app/gradle.kt", "A.kt::$DATA"]
         for y in evet:
             self.assertTrue(ajan.atolye_betik_mi(y, p), y)
         for y in hayir:

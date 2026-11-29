@@ -238,6 +238,7 @@ class Derleme:
         self._kilit = threading.Lock()
         self._proc = None
         self._iptal = False
+        self._basladi = False
 
     def _komut(self) -> list:
         return [str(self.proje / "gradlew.bat"), "assembleDebug", "--console=plain"]
@@ -266,6 +267,10 @@ class Derleme:
             pass
 
     def calistir(self, zaman_asimi: float = 900) -> dict:
+        with self._kilit:
+            if self._basladi:
+                raise RuntimeError("Derleme nesnesi yeniden kullanılamaz")
+            self._basladi = True
         baslangic = time.time()
         son = collections.deque(maxlen=self.SON_SATIR)
         zaman_doldu = False
@@ -275,8 +280,12 @@ class Derleme:
             with self._kilit:
                 iptal = self._iptal
             return {"ok": ok, "apk": apk, "sure": round(time.time() - baslangic, 1),
-                    "cikti_son": "\n".join(son), "iptal": iptal, "zaman_asimi": zaman_doldu}
+                    "cikti_son": "\n".join(list(son)), "iptal": iptal, "zaman_asimi": zaman_doldu}
 
+        with self._kilit:
+            erken_iptal = self._iptal
+        if erken_iptal:  # başlamadan gelen iptal
+            return sonuc()
         try:
             proc = subprocess.Popen(
                 self._komut(), cwd=str(self.proje), env=self._env(),
@@ -291,7 +300,7 @@ class Derleme:
         with self._kilit:
             self._proc = proc
             onceden_iptal = self._iptal
-        if onceden_iptal:
+        if onceden_iptal:  # Popen sırasında gelen iptal
             motor.surec_agacini_kapat(proc)
 
         def oku():
@@ -313,10 +322,11 @@ class Derleme:
             self._gradle_durdur()
             kod = proc.poll()
         okuyucu.join(timeout=10)
-        try:
-            proc.stdout.close()
-        except Exception:  # noqa: BLE001
-            pass
+        if not okuyucu.is_alive():  # torun süreç boruyu tutuyorsa kapatma: okuyucu kilidi tutar
+            try:
+                proc.stdout.close()
+            except Exception:  # noqa: BLE001
+                pass
         with self._kilit:
             iptal = self._iptal
         ok = kod == 0 and not iptal and not zaman_doldu
@@ -335,16 +345,16 @@ class Derleme:
     def durdur(self) -> None:
         """Çalışan derlemeyi iptal eder (başka iş parçacığından çağrılabilir); boştayken zararsız."""
         with self._kilit:
+            self._iptal = True
             proc = self._proc
             if proc is None or proc.poll() is not None:
                 return
-            self._iptal = True
         motor.surec_agacini_kapat(proc)
         self._gradle_durdur()
 
 
 _HATA_DESEN = re.compile(r"^(e: |.*\berror:|.*What went wrong|FAILURE|\s*Caused by)", re.IGNORECASE)
-_DOSYA_SATIR = re.compile(r"\.\w{1,6}:\d+")
+_DOSYA_SATIR = re.compile(r"\.(?:kt|kts|java|xml|gradle|json|properties|pro):\d+")
 
 
 def hata_ozeti(cikti: str, sinir: int = 4000) -> str:

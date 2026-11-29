@@ -1,4 +1,5 @@
 import os
+import subprocess
 import tempfile
 import threading
 import time
@@ -195,8 +196,26 @@ class DerlemeTesti(unittest.TestCase):
         self.assertIn("Unresolved reference", r["cikti_son"])
         self.assertIn("kotlin patladi", r["cikti_son"])
 
+    @staticmethod
+    def _ping_var(boyut):
+        """Komut satırında `-l <boyut>` geçen ping.exe sürecinin sayısı (benzersiz boyut = ayırt edici işaret)."""
+        ps = ("(Get-CimInstance Win32_Process -Filter \"Name='PING.EXE'\" | "
+              "Where-Object { $_.CommandLine -match '-l %d ' }  | Measure-Object).Count" % boyut)
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                           creationflags=0x08000000, timeout=30)
+        return int(r.stdout.strip() or 0)
+
+    def test_ping_denetimi_canli_sureci_gorur(self):
+        p = subprocess.Popen(["ping", "-n", "20", "-l", "1301", "127.0.0.1"], stdout=subprocess.DEVNULL,
+                             creationflags=0x08000000)
+        try:
+            self.assertEqual(self._ping_var(1301), 1)
+        finally:
+            p.kill()
+            p.wait()
+
     def test_zaman_asimi_sureci_kapatir(self):
-        self._gradlew("echo basla", "ping -n 30 127.0.0.1 >nul", "echo bitti > bitti.txt")
+        self._gradlew("echo basla", "ping -n 30 -l 1302 127.0.0.1 >nul", "echo bitti > bitti.txt")
         d = self._derleme()
         t0 = time.time()
         r = d.calistir(zaman_asimi=1)
@@ -204,9 +223,11 @@ class DerlemeTesti(unittest.TestCase):
         self.assertTrue(r["zaman_asimi"])
         self.assertFalse(r["ok"])
         self.assertIsNotNone(d._proc.poll())
+        self.assertEqual(self._ping_var(1302), 0)  # torun süreç de ölmeli
+        self.assertFalse((self.proje / "bitti.txt").exists())
 
     def test_durdur_iptal_eder(self):
-        self._gradlew("echo basla", "ping -n 30 127.0.0.1 >nul")
+        self._gradlew("echo basla", "ping -n 30 -l 1303 127.0.0.1 >nul", "echo bitti > bitti.txt")
         d = self._derleme()
         th = threading.Timer(1.0, d.durdur)
         th.start()
@@ -215,9 +236,29 @@ class DerlemeTesti(unittest.TestCase):
         self.assertTrue(r["iptal"])
         self.assertFalse(r["ok"])
         self.assertIsNotNone(d._proc.poll())
+        self.assertEqual(self._ping_var(1303), 0)
+        self.assertFalse((self.proje / "bitti.txt").exists())
 
     def test_durdur_bos_guvenli(self):
         self._derleme().durdur()
+
+    def test_baslamadan_iptal(self):
+        self._gradlew("echo basla > basladi.txt")
+        d = self._derleme()
+        d.durdur()
+        t0 = time.time()
+        r = d.calistir(zaman_asimi=30)
+        self.assertLess(time.time() - t0, 5)
+        self.assertTrue(r["iptal"])
+        self.assertFalse(r["ok"])
+        self.assertFalse((self.proje / "basladi.txt").exists())
+
+    def test_yeniden_kullanim_reddedilir(self):
+        self._gradlew("echo tamam")
+        d = self._derleme()
+        d.calistir(zaman_asimi=30)
+        with self.assertRaises(RuntimeError):
+            d.calistir(zaman_asimi=30)
 
 
 class HataOzetiTesti(unittest.TestCase):
@@ -247,6 +288,11 @@ class HataOzetiTesti(unittest.TestCase):
         self.assertIn("a.xml:3", o)
         self.assertNotIn("noise", o)
 
+    def test_ag_adresi_satiri_eslesmez(self):
+        o = atolye.hata_ozeti("baglandi 127.0.0.1:5555 tamam\nhost example.com:8080 acik\n"
+                              "e: x/Main.kt:3:1 Hata\n")
+        self.assertEqual(o, "e: x/Main.kt:3:1 Hata")
+
     def test_sinir(self):
         girdi = "\n".join(f"e: hata numara {i} " + "x" * 50 for i in range(200))
         self.assertLessEqual(len(atolye.hata_ozeti(girdi, sinir=500)), 500)
@@ -263,6 +309,16 @@ class AdbTesti(unittest.TestCase):
         self.assertEqual(atolye.adb_cihazlar({"adb": None}), [])
         self.assertEqual(atolye.adb_cihazlar({"adb": "C:/yok/adb.exe"}), [])
         self.assertFalse(atolye.adb_yukle({"adb": None}, "x.apk")["ok"])
+
+    def test_adb_yukle_sahte_adb(self):
+        with tempfile.TemporaryDirectory() as t:
+            bat = Path(t) / "adb.bat"
+            bat.write_bytes(b"@echo off\r\necho Performing Streamed Install\r\necho Success\r\nexit /b 0\r\n")
+            r = atolye.adb_yukle({"adb": str(bat)}, "x.apk")
+            self.assertTrue(r["ok"])
+            self.assertIn("Success", r["cikti"])
+            bat.write_bytes(b"@echo off\r\necho Failure [INSTALL_FAILED]\r\nexit /b 1\r\n")
+            self.assertFalse(atolye.adb_yukle({"adb": str(bat)}, "x.apk")["ok"])
 
 
 if __name__ == "__main__":

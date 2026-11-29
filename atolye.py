@@ -418,6 +418,15 @@ def adb_yukle(arac: dict, apk: str) -> dict:
 
 # ------------------------------------------------ plan
 PLAN_ADIM_SINIRI = 8
+BASLIK_SINIRI = 200
+ACIKLAMA_SINIRI = 4000
+
+
+def _temiz(s) -> str:
+    """Yalnız (eşsiz) UTF-16 vekil karakterlerini '?' yapar: UTF-8 yazımı/JSON-RPC asla patlamasın."""
+    if not isinstance(s, str):
+        return ""
+    return s.encode("utf-8", "replace").decode("utf-8")
 
 
 def _plan_dogrula(o):
@@ -433,17 +442,19 @@ def _plan_dogrula(o):
         aciklama = a.get("aciklama")
         dosyalar = a.get("dosyalar")
         adimlar.append({
-            "baslik": baslik.strip(),
-            "aciklama": aciklama if isinstance(aciklama, str) else "",
-            "dosyalar": [d for d in dosyalar if isinstance(d, str) and d.strip()] if isinstance(dosyalar, list) else [],
+            "baslik": _temiz(baslik.strip())[:BASLIK_SINIRI],
+            "aciklama": _temiz(aciklama)[:ACIKLAMA_SINIRI] if isinstance(aciklama, str) else "",
+            "dosyalar": [_temiz(d) for d in dosyalar if isinstance(d, str) and d.strip()][:50]
+            if isinstance(dosyalar, list) else [],
         })
         if len(adimlar) == PLAN_ADIM_SINIRI:
             break
     if not adimlar:
         return None
-    plan = {"ad": o["ad"].strip() if isinstance(o.get("ad"), str) else "", "adimlar": adimlar}
+    plan = {"ad": _temiz(o["ad"].strip())[:BASLIK_SINIRI] if isinstance(o.get("ad"), str) else "",
+            "adimlar": adimlar}
     if isinstance(o.get("paket"), str) and o["paket"].strip():
-        plan["paket"] = o["paket"].strip()
+        plan["paket"] = _temiz(o["paket"].strip())[:BASLIK_SINIRI]
     return plan
 
 
@@ -458,7 +469,7 @@ def plan_ayristir(metin: str) -> "dict | None":
         deneme += 1
         try:
             o, _ = cozucu.raw_decode(metin, i)
-        except ValueError:
+        except (ValueError, RecursionError):
             o = None
         plan = _plan_dogrula(o)
         if plan is not None:
@@ -474,6 +485,21 @@ class _Durdu(Exception):
 
 class _Hata(Exception):
     pass
+
+
+class AtolyeAracEksik(RuntimeError):
+    """Android araçları hazır değil; `eksikler` listesi taşır. Hiçbir klasör yaratılmaz."""
+
+    def __init__(self, eksikler):
+        self.eksikler = list(eksikler or ["bilinmiyor"])
+        super().__init__("Android araçları eksik: " + ", ".join(self.eksikler))
+
+
+def _arac_denetle() -> dict:
+    arac = android_arac_durumu()
+    if not arac.get("hazir"):
+        raise AtolyeAracEksik(arac.get("eksikler"))
+    return arac
 
 
 _ATLA_DIZIN = {".gradle", "build", ".atolye", ".idea", ".git"}
@@ -496,7 +522,7 @@ def _kisa_ad(tarif: str) -> str:
 def _yaz_atomik(yol: Path, veri: dict) -> None:
     yol.parent.mkdir(parents=True, exist_ok=True)
     tmp = yol.with_name(yol.name + ".tmp")
-    tmp.write_text(json.dumps(veri, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.write_text(json.dumps(veri, ensure_ascii=True, indent=1), encoding="ascii")
     for _ in range(5):
         try:
             os.replace(tmp, yol)
@@ -510,7 +536,7 @@ def _json_oku(yol: Path):
     try:
         o = json.loads(yol.read_text(encoding="utf-8"))
         return o if isinstance(o, dict) else None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
 
 
@@ -621,7 +647,7 @@ class Atolye:
             return
         try:
             _yaz_atomik(yol / ".atolye" / "durum.json", veri)
-        except OSError:
+        except Exception:  # noqa: BLE001 - durum dosyası yazılamazsa akış sürsün
             pass
 
     def _durum_yayinla(self) -> None:
@@ -660,7 +686,7 @@ class Atolye:
 
     # ---- günlük ----
     def _gunluk(self, kaynak: str, metin: str) -> None:
-        self._tampon[kaynak].ekle(metin)
+        self._tampon[kaynak].ekle(_temiz(metin))
 
     def _gunluk_bosalt(self) -> None:
         for kaynak, t in self._tampon.items():
@@ -678,15 +704,21 @@ class Atolye:
         try:
             if f.is_file() and f.stat().st_size > self.GUNLUK_DOSYA_SINIRI:
                 os.replace(f, f.with_name("gunluk.1.txt"))
-            with open(f, "a", encoding="utf-8") as h:
+            with open(f, "a", encoding="utf-8", errors="replace") as h:
                 h.write(f"[{kaynak}] {metin}\n")
-        except OSError:
+        except Exception:  # noqa: BLE001 - günlük dosyası akışı bozmasın
             pass
 
     def _gunluk_dongusu(self, bitti: threading.Event) -> None:
-        while not bitti.wait(self.GUNLUK_ARALIK):
-            self._gunluk_bosalt()
-        self._gunluk_bosalt()
+        """Tamponları aralıkla boşaltır; `bitti` gelince son kez boşaltıp çıkar (tek boşaltıcı)."""
+        while True:
+            son = bitti.wait(self.GUNLUK_ARALIK)
+            try:
+                self._gunluk_bosalt()
+            except Exception:  # noqa: BLE001
+                pass
+            if son:
+                return
 
     def _ajan_olayi(self, olay: dict) -> None:
         with self._kilit:
@@ -694,7 +726,7 @@ class Atolye:
                 return
         tip = olay.get("tip")
         if tip == "mesaj":
-            self._gunluk("ajan", olay.get("metin") or "")
+            self._gunluk("ajan", _temiz(olay.get("metin") or ""))
             return
         if tip == "arac" and olay.get("durum") == "pending":
             self._gunluk("ajan", f"\n[araç] {olay.get('baslik') or olay.get('arac') or ''}\n")
@@ -734,11 +766,16 @@ class Atolye:
             self._dur = threading.Event()
 
     def yeni(self, klasor: Path, tarif: str, onay_modu: bool) -> str:
-        tarif = (tarif or "").strip()
+        """Şablonu kopyalar, akışı arka planda başlatır, proje klasör adını döndürür.
+
+        Hatalar (hiçbiri klasör yaratmaz, durum değişmez): ValueError (boş tarif),
+        RuntimeError (Atölye ya da Ajan turu sürüyor), AtolyeAracEksik (Android araçları eksik)."""
+        tarif = _temiz(tarif).strip()
         if not tarif:
             raise ValueError("Uygulama tarifi boş")
         self._rezerve()
         try:
+            _arac_denetle()
             uyg = _kisa_ad(tarif)
             proje = sablon_kopyala(projeler_dizini(Path(klasor)), guvenli_ad(uyg), uyg)
             self._basla(proje, tarif, tarif, onay_modu, True)
@@ -762,13 +799,14 @@ class Atolye:
             if self._calisiyor:
                 raise RuntimeError("Atölye çalışıyor")
         yol = self._proje_bul(klasor, proje)
-        metin = (metin or "").strip()
+        metin = _temiz(metin).strip()
         if not metin:
             raise ValueError("İstek metni boş")
         self._rezerve()
         try:
+            _arac_denetle()
             eski = _json_oku(yol / ".atolye" / "durum.json") or {}
-            self._basla(yol, str(eski.get("tarif") or ""), metin, onay_modu, False)
+            self._basla(yol, _temiz(str(eski.get("tarif") or "")), metin, onay_modu, False)
         except BaseException:
             with self._kilit:
                 self._calisiyor = False
@@ -903,7 +941,7 @@ class Atolye:
             ek = bas_s + icerik + son_s
             parcalar.append(ek)
             kalan -= len(ek)
-        return "".join(parcalar)[:sinir]
+        return _temiz("".join(parcalar)[:sinir])
 
     @staticmethod
     def _plan_ozeti(plan: dict, sinir: int = 3000) -> str:
@@ -933,6 +971,8 @@ class Atolye:
                     if "tur sürüyor" in str(e):
                         raise _Hata("Ajan sekmesinde bir tur sürüyor; bitince tekrar deneyin.")
                     raise _Hata("Ajan hatası: " + str(e))
+                except UnicodeError as e:
+                    raise _Hata("Ajan hatası: " + str(e))
                 self._gunluk("ajan", "\n")
                 self._dur_kontrol(dur)
                 if r.get("hata"):
@@ -948,42 +988,55 @@ class Atolye:
     # ---- akış ----
     def _akis(self, dur, proje: Path, tarif: str, metin: str, onay: bool, yeni: bool) -> None:
         gunluk_bitti = threading.Event()
-        threading.Thread(target=self._gunluk_dongusu, args=(gunluk_bitti,), daemon=True).start()
+        bosaltici = None
         sonuc = {"ok": False, "apk": None, "boyut": None, "hata": None}
         son = "hata"
         try:
-            self._akis_ic(dur, proje, tarif, metin, onay, yeni, sonuc)
-            son = "bitti"
-        except _Durdu:
-            son, sonuc["hata"] = "durdu", "Durduruldu"
-        except _Hata as e:
-            sonuc["hata"] = str(e)
-        except Exception as e:  # noqa: BLE001
-            sonuc["hata"] = f"Beklenmeyen hata: {e}"
-        finally:
-            with self._kilit:
-                self._derleme = None
-                for s in self._d["asamalar"]:
-                    if s["durum"] == "suruyor":
-                        s["durum"] = "durdu" if son == "durdu" else "hata"
-                        s["sure"] = round(time.time() - self._bas.pop(s["ad"], time.time()), 1)
-                self._bas = {}
-                self._d["asama"] = son
-                self._d["hata"] = sonuc["hata"]
-                if son == "bitti":
-                    self._d["yuzde"] = 100
-                    self._d["apk"], self._d["boyut"] = sonuc["apk"], sonuc["boyut"]
-                self._bitis = time.time()
-                self._sidler = set()
-            gunluk_bitti.set()
-            self._gunluk_bosalt()
+            try:
+                bosaltici = threading.Thread(target=self._gunluk_dongusu, args=(gunluk_bitti,), daemon=True)
+                bosaltici.start()
+                self._akis_ic(dur, proje, tarif, metin, onay, yeni, sonuc)
+                son = "bitti"
+            except _Durdu:
+                son, sonuc["hata"] = "durdu", "Durduruldu"
+            except _Hata as e:
+                sonuc["hata"] = str(e)
+            except Exception as e:  # noqa: BLE001
+                sonuc["hata"] = f"Beklenmeyen hata: {e}"
+            finally:
+                self._bitir(son, sonuc)
+                gunluk_bitti.set()
+                if bosaltici is not None and bosaltici.is_alive():
+                    bosaltici.join(timeout=5)   # tek boşaltıcı: son boşaltmayı o yapar
             self._kaydet()
             self._yayinla({"type": "atolye_asama", "asama": son, "ad": son, "durum": son})
+            self._durum_yayinla()   # son anlık görüntü, _calisiyor temizlenmeden (yeni koşu karışmaz)
+        except BaseException:  # noqa: BLE001 - temizlik hatası koşuyu kilitlemesin
+            pass
+        finally:
             with self._kilit:
                 self._calisiyor = False
-            self._durum_yayinla()
             self._yayinla({"type": "atolye_sonuc", "proje": proje.name, "ok": son == "bitti",
                            "apk": sonuc["apk"], "boyut": sonuc["boyut"], "hata": sonuc["hata"]})
+
+    def _bitir(self, son: str, sonuc: dict) -> None:
+        with self._kilit:
+            self._derleme = None
+            simdi = time.time()
+            for s in self._d["asamalar"]:
+                if s["durum"] == "suruyor":
+                    s["durum"] = "durdu" if son == "durdu" else "hata"
+                    s["sure"] = round(simdi - self._bas.pop(s["ad"], simdi), 1)
+                elif s["durum"] == "bekliyor":
+                    s["durum"] = "atlandi"   # örn. düzeltme sırasında durdurulunca sıradaki derleme
+            self._bas = {}
+            self._d["asama"] = son
+            self._d["hata"] = sonuc["hata"]
+            if son == "bitti":
+                self._d["yuzde"] = 100
+                self._d["apk"], self._d["boyut"] = sonuc["apk"], sonuc["boyut"]
+            self._bitis = simdi
+            self._sidler = set()
 
     def _akis_ic(self, dur, proje: Path, tarif: str, metin: str, onay: bool, yeni: bool, sonuc: dict) -> None:
         arac = android_arac_durumu()

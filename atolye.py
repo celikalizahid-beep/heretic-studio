@@ -18,11 +18,22 @@ _TR = str.maketrans({
 _METIN_UZANTILARI = {".kt", ".kts", ".xml", ".properties", ".pro", ".bat", ".gradle", ".md", ".txt"}
 
 
+_WIN_ADLAR = {"CON", "PRN", "AUX", "NUL"} | {f"COM{i}" for i in range(1, 10)} | {f"LPT{i}" for i in range(1, 10)}
+_ANAHTAR = {"class", "in", "if", "do", "is", "as", "fun", "object", "package", "val", "var", "when",
+            "while", "for", "return", "true", "false", "null", "else", "try", "this", "super", "typeof",
+            "interface", "break", "continue", "throw", "new", "int", "long", "short", "byte", "char",
+            "float", "double", "boolean", "void", "static", "final", "public", "private", "protected",
+            "import", "switch", "case", "default", "enum", "abstract", "native", "goto", "const"}
+
+
 def guvenli_ad(tarif_veya_ad: str) -> str:
     """Türkçe harfleri ASCII'ye çevirir, harf/rakam/_ dışını atar, 40 karakterle sınırlar."""
     s = (tarif_veya_ad or "").translate(_TR)
     s = re.sub(r"[^A-Za-z0-9_]", "", s)[:40]
-    return s or "Uygulama"
+    s = s or "Uygulama"
+    if s.upper() in _WIN_ADLAR:  # Windows ayrılmış aygıt adları klasör olamaz
+        s += "_app"
+    return s
 
 
 def projeler_dizini(klasor: Path) -> Path:
@@ -39,6 +50,19 @@ def _jdk_surum(jdk: Path):
     except OSError:
         pass
     return None
+
+
+def _jdk_major(surum):
+    """'25.0.4' -> 25, '1.8.0_372' -> 8; çözülemezse None."""
+    if not surum:
+        return None
+    parcalar = re.findall(r"[0-9]+", surum)
+    if not parcalar:
+        return None
+    ilk = int(parcalar[0])
+    if ilk == 1 and len(parcalar) > 1:
+        return int(parcalar[1])
+    return ilk
 
 
 def _jdk_gecerli(p: Path) -> bool:
@@ -97,6 +121,9 @@ def android_arac_durumu() -> dict:
     if jdk:
         d["jdk"] = str(jdk)
         d["jdk_surum"] = _jdk_surum(jdk)
+        major = _jdk_major(d["jdk_surum"])
+        if major is None or major < 17:
+            eksik.append(f"JDK 17 veya üstü (bulunan: {d['jdk_surum'] or 'bilinmiyor'})")
     else:
         eksik.append("JDK")
     sdk = _sdk_bul()
@@ -108,8 +135,8 @@ def android_arac_durumu() -> dict:
             if (sdk / "platform-tools" / ad).is_file():
                 d["adb"] = str(sdk / "platform-tools" / ad)
                 break
-        if not d["platform"]:
-            eksik.append("Android platformu")
+        if not (sdk / "platforms" / "android-36").is_dir():
+            eksik.append("Android Platform 36")
         if not d["build_tools"]:
             eksik.append("Build-tools")
         if not d["adb"]:
@@ -118,6 +145,11 @@ def android_arac_durumu() -> dict:
         eksik.append("Android SDK")
     d["hazir"] = not eksik
     return d
+
+
+def _utf16(c):
+    b = c.encode("utf-16-be")
+    return [int.from_bytes(b[i:i + 2], "big") for i in range(0, len(b), 2)]
 
 
 def _benzersiz_klasor(projeler: Path, ad: str) -> Path:
@@ -137,6 +169,8 @@ def sablon_kopyala(projeler_dizini: Path, ad: str, uygulama_adi: str) -> Path:
     son = re.sub(r"[^a-z0-9]", "", ad.lower()) or "uygulama"
     if son[0].isdigit():  # paket parçası rakamla başlayamaz
         son = "a" + son
+    if son in _ANAHTAR or son.upper() in _WIN_ADLAR:  # anahtar sözcük / ayrılmış ad
+        son += "app"
     paket = "com.heretic." + son
     yol = paket.replace(".", "/")
     gorunen = escape(uygulama_adi or ad, {'"': "&quot;", "'": "\\'"}).replace("\n", " ")
@@ -151,6 +185,8 @@ def sablon_kopyala(projeler_dizini: Path, ad: str, uygulama_adi: str) -> Path:
             break
         except FileExistsError:
             continue
+    else:
+        raise RuntimeError("Benzersiz proje klasörü bulunamadı: " + ad)
 
     pyol = hedef / "app" / "src" / "main" / "java" / "__PAKET_YOLU__"
     if pyol.is_dir():
@@ -175,5 +211,8 @@ def sablon_kopyala(projeler_dizini: Path, ad: str, uygulama_adi: str) -> Path:
     sdk = _sdk_bul()
     if sdk:
         kacis = str(sdk).replace("\\", "\\\\").replace(":", "\\:")
-        (hedef / "local.properties").write_text(f"sdk.dir={kacis}\n", encoding="utf-8", newline="\n")
+        # Properties.load ISO-8859-1 okur: ASCII dışını \uXXXX (UTF-16) olarak yaz
+        kacis = "".join(
+            c if ord(c) < 128 else "".join("\\u%04x" % u for u in _utf16(c)) for c in kacis)
+        (hedef / "local.properties").write_text(f"sdk.dir={kacis}\n", encoding="ascii", newline="\n")
     return hedef

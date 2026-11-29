@@ -159,6 +159,32 @@ details summary{cursor:pointer;color:var(--muted);margin:6px 0 12px}
 .arac.izin.bitti{border-color:var(--line);background:var(--panel2)}
 .arac .uyari{color:var(--warn);font-size:12.5px;margin-top:6px}
 .arac .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:9px}
+/* atölye */
+.atolye-arac{margin-bottom:14px;display:flex;flex-direction:column;gap:8px}
+.atolye-arac .row{gap:6px 8px}
+.atolye-wrap{display:grid;grid-template-columns:240px minmax(0,1fr);gap:16px;align-items:start}
+.atolye-side{display:flex;flex-direction:column;gap:8px;max-height:calc(100vh - 260px);overflow:auto}
+.atolye-main{display:flex;flex-direction:column;gap:14px;min-width:0}
+.atolye-proje{cursor:pointer;display:flex;flex-direction:column;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel2);min-width:0}
+.atolye-proje:hover{border-color:var(--faint)}
+.atolye-proje.on{border-color:var(--accent);background:var(--accent-bg)}
+.atolye-proje b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.atolye-proje .mini{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.atolye-asamalar{display:flex;flex-direction:column;margin-top:12px;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.atolye-asama{display:flex;align-items:center;gap:10px;padding:7px 12px;border-bottom:1px solid var(--line);cursor:pointer;min-width:0;font-size:13.5px}
+.atolye-asama:last-child{border-bottom:0}
+.atolye-asama:hover{background:var(--panel2)}
+.atolye-asama.on{background:var(--accent-bg)}
+.atolye-asama .ik{width:18px;flex:none;text-align:center;font-family:var(--mono)}
+.atolye-asama .ad{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.atolye-asama .sure{flex:none;font-family:var(--mono);font-size:12.5px;color:var(--muted)}
+.atolye-asama.bitti .ik{color:var(--ok)}
+.atolye-asama.hata .ik{color:var(--bad)}
+.atolye-asama.suruyor .ik{color:var(--accent2)}
+.atolye-asama.bekliyor,.atolye-asama.atlandi{color:var(--faint)}
+pre.log.atolye-log{height:300px;margin-top:4px}
+.atolye-hata{margin:8px 0 0;max-height:240px;overflow:auto;background:#08090c;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:12px/1.45 var(--mono);color:#ffb3ba;white-space:pre-wrap;word-break:break-word}
+.atolye-apk{font-weight:600;word-break:break-all}
 @media(max-width:700px){
   body{flex-direction:column}
   aside{width:100%;flex-direction:row;align-items:center;padding:6px 8px;border-right:0;border-bottom:1px solid var(--line)}
@@ -173,6 +199,9 @@ details summary{cursor:pointer;color:var(--muted);margin:6px 0 12px}
   .ajan-side{max-height:180px}
   .ajan-wrap .chat-main{height:70vh}
   .arac{max-width:100%}
+  .atolye-wrap{grid-template-columns:minmax(0,1fr)}
+  .atolye-side{max-height:200px}
+  pre.log.atolye-log{height:240px}
 }
 </style>
 </head>
@@ -184,6 +213,7 @@ details summary{cursor:pointer;color:var(--muted);margin:6px 0 12px}
     <button data-v="ana" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Ana Sayfa</button>
     <button data-v="sohbet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>Sohbet</button>
     <button data-v="ajan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 7V3M9 13h.01M15 13h.01M9 16.5h6"/></svg>Ajan<span class="badge ask" id="navAjanBadge" hidden></span></button>
+    <button data-v="atolye"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>Atölye<span class="badge" id="navAtolyeBadge" hidden></span></button>
     <button data-v="yeni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>Yeni Model</button>
     <button data-v="calismalar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/></svg>Çalışmalar</button>
     <button data-v="modeller"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>Modeller</button>
@@ -296,6 +326,56 @@ details summary{cursor:pointer;color:var(--muted);margin:6px 0 12px}
             <textarea id="ajanInput" placeholder="Ajana bir görev yazın… (Enter gönderir, Shift+Enter yeni satır)"></textarea>
             <button class="btn pri" id="btnAjanGonder">Gönder</button>
             <button class="btn bad" id="btnAjanDurdur" hidden>Durdur</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ATÖLYE -->
+    <section class="view" id="v-atolye">
+      <div class="row" style="margin-bottom:4px"><h1>Atölye</h1><span class="spacer"></span><button class="btn sm" id="btnAtolyeYenile">↻ Yenile</button></div>
+      <p class="sub">Uygulamanızı anlatın; yerel ajan Kotlin kodunu yazar, Gradle ile derler ve telefona yüklenebilir bir Android APK'sı (debug) hazırlar.</p>
+      <div class="card atolye-arac" id="atolyeArac"><div class="mini">Android araçları denetleniyor…</div></div>
+      <div class="atolye-wrap">
+        <div class="card atolye-side">
+          <button class="btn pri" id="btnAtolyeYeniProje">+ Yeni proje</button>
+          <div id="atolyeProjeler" style="display:flex;flex-direction:column;gap:6px"></div>
+        </div>
+        <div class="atolye-main">
+          <div class="card" id="atolyeTarifKart">
+            <h2>Yeni uygulama</h2>
+            <label class="f" for="atolyeTarif">Tarif</label>
+            <textarea id="atolyeTarif" rows="3" maxlength="8000" placeholder="Örn. Basit bir yapılacaklar listesi uygulaması: görev ekleme, tamamlandı işareti, silme."></textarea>
+            <div class="row" style="margin-top:10px">
+              <button class="btn pri" id="btnAtolyeOlustur">Oluştur</button>
+              <span class="spacer"></span>
+              <label class="check" style="margin:0"><input type="checkbox" id="atolyeOnay"><span>Onay modu<small>Açıksa her dosya yazımını size sorar.</small></span></label>
+            </div>
+          </div>
+          <div class="card" id="atolyeIs" hidden>
+            <div class="row"><b id="atolyeBaslik" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></b><span id="atolyeCipler" class="row" style="gap:6px"></span><span class="spacer"></span><button class="btn sm bad" id="btnAtolyeDurdur" hidden>⏹ Durdur</button></div>
+            <div id="atolyeBaslatma"></div>
+            <div id="atolyeIlerleme" style="margin-top:10px">
+              <div class="progress-big"><div id="atolyeBar" style="width:0"></div></div>
+              <div class="mini num" id="atolyeSatir" style="margin-top:6px"></div>
+            </div>
+            <div id="atolyeIzinler" style="margin-top:10px"></div>
+            <div class="mini" id="atolyeSonArac" style="margin-top:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></div>
+            <div class="atolye-asamalar" id="atolyeAsamalar"></div>
+            <details id="atolyeGunlukKutu" open style="margin-top:12px">
+              <summary style="margin:0 0 6px">Canlı günlük · <span id="atolyeGunlukAd"></span></summary>
+              <pre class="log atolye-log" id="atolyeGunluk"></pre>
+            </details>
+          </div>
+          <div class="card" id="atolyeSonuc" hidden></div>
+          <div class="card" id="atolyeIstekKart" hidden>
+            <h2>Ek istek</h2>
+            <textarea id="atolyeIstek" rows="2" maxlength="8000" placeholder="Örn. Koyu tema ekle; görevleri tarihe göre sırala."></textarea>
+            <div class="row" style="margin-top:10px">
+              <button class="btn pri" id="btnAtolyeIstek">Gönder</button>
+              <span class="spacer"></span>
+              <label class="check" style="margin:0"><input type="checkbox" id="atolyeOnay2"><span>Onay modu</span></label>
+            </div>
           </div>
         </div>
       </div>
@@ -447,6 +527,7 @@ function go(v){
   if (v === "calismalar") loadStudies();
   if (v === "sohbet") loadModels();
   if (v === "ajan") ajanGirdi();
+  if (v === "atolye") atolyeGirdi();
   if (v === "islem") renderLog(true);
 }
 $$("#nav button").forEach(b => b.onclick = () => go(b.dataset.v));
@@ -666,7 +747,7 @@ function connect(){
     switch (ev.type){
       case "snapshot":
         S.job = ev.is; S.log = ev.is ? (ev.is.log || "") : ""; S.jobChat = ev.is ? (ev.is.chat || []) : [];
-        renderLog(true); setChatState(ev.sohbet); showPrompt(); renderJobChat(); ajanOlay(ev); break;
+        renderLog(true); setChatState(ev.sohbet); showPrompt(); renderJobChat(); ajanOlay(ev); atolyeOlay(ev); break;
       case "log": if (S.job && ev.job === S.job.id) appendLog(ev.text); break;
       case "progress": if (S.job && ev.job === S.job.id){ S.job.progress = ev.progress; updateJobChrome(); } break;
       case "prompt": if (S.job && ev.job === S.job.id){ S.job.prompt = ev.prompt; showPrompt(); notifyAsk(ev.prompt); } break;
@@ -694,6 +775,8 @@ function connect(){
       case "sohbet_log": $("#chatModelHint").textContent = ev.text; break;
       case "motor_durum": case "motor_indirme": case "ajan_durum": case "ajan_mesaj": case "ajan_arac":
       case "ajan_izin": case "ajan_karar": case "ajan_tur_bitti": case "ajan_kullanim": ajanOlay(ev); break;
+      case "atolye_durum": case "atolye_asama": case "atolye_gunluk": case "atolye_arac": case "atolye_sonuc":
+      case "atolye_baslatma": atolyeOlay(ev); break;
     }
   };
   es.onerror = () => { es.close(); setTimeout(connect, 2000); };
@@ -711,7 +794,7 @@ async function refreshStatus(){
   $("#hdrPath").textContent = d.klasor || "seçilmedi";
   if (!$("#folderInput").value && d.klasor) $("#folderInput").value = d.klasor;
   renderGpu(d.gpu); renderFolderStatus(d); setChatState(d.sohbet);
-  ajanDurumdan(d);
+  ajanDurumdan(d); atolyeDurumdan(d);
   if (d.is && (!S.job || S.job.id !== d.is.id || S.job.state !== d.is.state)){ /* olaylar zaten güncelliyor */ }
 }
 function renderGpu(g){
@@ -1061,7 +1144,7 @@ function ajanIzinEkle(ev){
   const A = S.ajan;
   if (A.bekleyen[ev.istek_id] || A.akis.some(x => x.istek_id === ev.istek_id)) return;
   const iz = {k:"izin", istek_id:ev.istek_id, no:ev.no, arac:ev.arac || "", baslik:ev.baslik || "", girdi:ev.girdi ?? null,
-              uyari:ev.uyari || "", hep_gizli:!!ev.hep_gizli, karar:null, gonderildi:false, tid:ev.id ?? null, hep:false};
+              uyari:ev.uyari || "", hep_gizli:!!ev.hep_gizli || ev.no === "atolye", karar:null, gonderildi:false, tid:ev.id ?? null, hep:false};
   if (ev.no === A.aktif){
     for (let i = A.akis.length - 1; i >= 0; i--){
       const x = A.akis[i];
@@ -1147,7 +1230,12 @@ function ajanOlay(ev){
     case "ajan_kullanim": if (ev.no === A.aktif || A.aktif == null) A.kullanim = {used:ev.used, size:ev.size}; break;
     case "ajan_izin":
       ajanIzinEkle(ev);
-      if (S.view !== "ajan" || document.hidden){
+      if (ev.no === "atolye"){   // Atölye kartı: Ajan sohbetinde değil, Atölye sekmesinde gösterilir
+        if (S.view !== "atolye" || document.hidden){
+          notifyAsk({kind:"ajan", message:"Atölye izin istiyor: " + (ev.arac || "") + " " + ajKisalt(ajOzet(ev.girdi) || ev.baslik, 80)});
+          if (S.view !== "atolye") toast("Atölye bir izin bekliyor (Onay modu).");
+        }
+      } else if (S.view !== "ajan" || document.hidden){
         notifyAsk({kind:"ajan", message:"Ajan izin istiyor: " + (ev.arac || "") + " " + ajKisalt(ajOzet(ev.girdi) || ev.baslik, 80)});
         if (S.view !== "ajan") toast("Ajan bir izin bekliyor.");
       }
@@ -1170,8 +1258,9 @@ function ajanOlay(ev){
 // ---- çizim
 let ajanKare = 0;
 function ajanCiz(neresi){
-  const A = S.ajan, n = Object.keys(A.bekleyen).length;
+  const A = S.ajan, n = Object.values(A.bekleyen).filter(x => x.no !== "atolye").length;   // Atölye kartları ayrı sayılır
   const rz = $("#navAjanBadge"); rz.hidden = !n; rz.textContent = n;
+  atolyeCiz();   // Atölye izin kartları ve motor/ajan başlatma ilerlemesi de bu olaylarla değişir
   if (S.view !== "ajan") return;
   if (neresi === "ust"){ ajanUstCiz(); return; }
   if (neresi === "liste"){ ajanListeCiz(); return; }
@@ -1357,6 +1446,10 @@ async function motorKur(tur){
   ajanCiz("ust");
 }
 async function motorKapat(){
+  if (atolyeMesgul()){
+    const ok = await confirmBox("Motor kapatılsın mı?", "Atölye şu an çalışıyor. Motoru kapatırsanız Atölye işi yarıda kalır ve hatayla biter.", [{label:"Vazgeç",value:false},{label:"Yine de kapat",value:true,cls:"bad"}]);
+    if (!ok) return;
+  }
   const r = await api("/api/motor/kapat", {});
   if (r._status !== 200) toast(r.hata || "Kapatılamadı", "bad");
   else { S.ajan.tur = null; ajanIzinKapat(null, "kapali"); S.ajan.baslatiyor = false; }
@@ -1408,10 +1501,493 @@ $("#btnAjanKlasor").onclick = () => {
   if (yol) api("/api/klasorde-goster", {yol});
 };
 
+// ---------------------------------------------------------------- Atölye
+// Ajan (Goose) ve Gradle'dan gelen her metin (günlük, plan adı, adım başlığı, hata, araç başlığı) güvenilmezdir:
+// yalnızca textContent ile yazılır; innerHTML kullanılan yerlerde esc'ten geçer.
+const ATOLYE_DENEME = 5, ATOLYE_GUNLUK_SATIR = 2000, ATOLYE_GUNLUK_KARAKTER = 400000;
+const ATOLYE_CALISAN = ["plan", "kod", "derleme", "duzeltme"];
+const ATOLYE_ASAMA_TR = {bos:["hazır",""], plan:["planlanıyor","acc"], kod:["kod yazılıyor","acc"], derleme:["derleniyor","acc"],
+                         duzeltme:["hatalar düzeltiliyor","warn"], bitti:["bitti","ok"], hata:["hata","bad"], durdu:["durduruldu",""],
+                         bilinmiyor:["bilinmiyor",""]};
+const ATOLYE_DURUM = {bekliyor:["·","bekliyor"], suruyor:["⏳","sürüyor"], bitti:["✓","tamamlandı"], hata:["✗","başarısız"],
+                      durdu:["⏹","durduruldu"], atlandi:["↷","atlandı"]};
+S.atolye = { canli:null, alindi:0, baslatiliyor:false, beklenen:null, secili:null, yuklenen:null, projeler:[],
+             gunluk:{}, gunlukKaynak:{}, gunlukSurum:{}, gunlukAd:null, gunlukCizili:null, asamaBas:{}, sonAsamaAd:null,
+             sonArac:null, sonucBekle:null, baslatmaHata:null, arac:null, aracYukleniyor:false, aracZaman:0, sonOlay:0,
+             durduruluyor:false, yukleniyor:false, gonderiliyor:false, onay:false };
+
+function atolyeCalisiyor(d){ d = d === undefined ? S.atolye.canli : d; return !!(d && ATOLYE_CALISAN.includes(d.asama)); }
+function atolyeMesgul(){ return atolyeCalisiyor() || S.atolye.baslatiliyor; }
+function atolyeAsamaTr(a){ return ATOLYE_ASAMA_TR[String(a || "").split(":")[0]] || [String(a || "bilinmiyor"), ""]; }
+function fmtSaat(s){ s = Math.max(0, Math.round(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${x}` : `${m}:${x}`; }
+function atolyeBoyut(b){
+  if (b == null) return "";
+  if (b < 1024) return b + " bayt";
+  const kb = b < 1048576;
+  return (b / (kb ? 1024 : 1048576)).toLocaleString("tr-TR", {maximumFractionDigits:1}) + (kb ? " KB" : " MB");
+}
+function atolyeAsamaEtiket(s, d){
+  const [tur, no] = String(s.ad || "").split(":"), n = (d && d.adim_sayisi) || 0;
+  if (tur === "plan") return "Plan" + (n ? ` (${n} adım)` : "");
+  if (tur === "kod") return `${no}/${n || "?"} ${s.baslik || "Kod yazımı"}`;
+  if (tur === "derleme") return +no > 1 ? `Derleme · deneme ${no}/${ATOLYE_DENEME}` : "Derleme";
+  if (tur === "duzeltme") return `Hata düzeltme ${no}`;
+  return String(s.ad || "");
+}
+// imza değişmedikçe öğeyi yeniden kurma: tıklamalar/açık kutular 10 Hz günlük güncellemelerinde bozulmasın
+function atolyeKoy(el, imza, yap){ if (el._imza === imza) return; el._imza = imza; el.textContent = ""; yap(el); }
+
+// ---- veri
+function atolyeGorunen(){   // ekrandaki proje: {ad, d (durum), canli (canlı koşu mu)}
+  const T = S.atolye, c = T.canli, ad = T.secili;
+  if (ad == null) return atolyeCalisiyor() && c.proje ? {ad:c.proje, d:c, canli:true} : {ad:null, d:null, canli:false};
+  if (c && c.proje === ad && (atolyeCalisiyor() || (c.asamalar || []).length)) return {ad, d:c, canli:true};
+  if (T.yuklenen && T.yuklenen.ad === ad) return {ad, d:T.yuklenen.durum || {}, canli:false};
+  return {ad, d:null, canli:false};
+}
+function atolyeGunlukSifirla(){
+  const T = S.atolye;
+  T.gunluk = {}; T.gunlukKaynak = {}; T.gunlukSurum = {}; T.gunlukAd = null; T.gunlukCizili = null;
+  T.asamaBas = {}; T.sonAsamaAd = null; T.sonArac = null;
+}
+function atolyeDurumAl(d){
+  const T = S.atolye, eski = T.canli;
+  if (!d || typeof d !== "object") return;
+  const yeniKosu = !eski || eski.proje !== d.proje || (d.gecen_sn || 0) + 1 < (eski.gecen_sn || 0)
+                   || (atolyeCalisiyor(d) && !atolyeCalisiyor(eski));
+  if (yeniKosu && atolyeCalisiyor(d)) atolyeGunlukSifirla();
+  if (atolyeCalisiyor(eski) && !atolyeCalisiyor(d) && eski.proje === d.proje) T.sonucBekle = d.proje;   // koşu bitti, sonucu gelecek
+  T.canli = d; T.alindi = Date.now(); T.sonOlay = Date.now();
+  const s = (d.asamalar || []).find(x => x.durum === "suruyor");
+  if (s){ if (!T.asamaBas[s.ad]) T.asamaBas[s.ad] = Date.now(); T.sonAsamaAd = s.ad; }
+  if (atolyeCalisiyor(d)){
+    // ekrana canlı koşuyu getir: hiçbir proje seçili değilse ya da bu koşuyu biz başlattıysak (kullanıcı başka projeye bakıyorsa dokunma)
+    if (T.secili == null || (T.baslatiliyor && (T.beklenen == null || T.beklenen === d.proje))) T.secili = d.proje;
+    T.beklenen = d.proje; T.baslatiliyor = false; T.baslatmaHata = null;
+    if (d.proje && !T.projeler.some(p => p.ad === d.proje)) atolyeProjeListele();
+  } else {
+    T.durduruluyor = false;
+    if (yeniKosu || eski && atolyeCalisiyor(eski)) atolyeProjeListele();
+  }
+}
+function atolyeGunlukEkle(kaynak, metin){
+  // günlük tamponla (~0,1 sn) gelir: aşama değiştikten sonra gelen parça kaynağına göre doğru aşamaya yazılır
+  // (ajan metni plan/kod/düzeltme aşamalarına, Gradle çıktısı derleme aşamalarına ait)
+  const T = S.atolye, c = T.canli, liste = (c && c.asamalar) || [];
+  const uygun = x => (String(x.ad).startsWith("derleme") === (kaynak === "derleme")) && x.durum !== "bekliyor" && x.durum !== "atlandi";
+  const s = liste.find(x => x.durum === "suruyor" && uygun(x)) || [...liste].reverse().find(uygun);
+  const ad = s ? s.ad : (T.sonAsamaAd || "genel");
+  let t = T.gunluk[ad] || "";
+  if (t && T.gunlukKaynak[ad] !== kaynak && !t.endsWith("\n")) t += "\n";
+  t += metin;
+  if (kaynak === "derleme" && !t.endsWith("\n")) t += "\n";
+  if (t.length > ATOLYE_GUNLUK_KARAKTER) t = t.slice(t.length - ATOLYE_GUNLUK_KARAKTER);
+  const satirlar = t.split("\n");
+  if (satirlar.length > ATOLYE_GUNLUK_SATIR) t = satirlar.slice(-ATOLYE_GUNLUK_SATIR).join("\n");
+  T.gunluk[ad] = t; T.gunlukKaynak[ad] = kaynak; T.gunlukSurum[ad] = (T.gunlukSurum[ad] || 0) + 1;
+}
+function atolyeSonuc(ev){
+  const T = S.atolye;
+  T.sonOlay = Date.now();
+  atolyeProjeListele();
+  if (T.sonucBekle != null && ev.proje === T.sonucBekle){   // bitişini gördüğümüz koşunun sonucu
+    T.sonucBekle = null;
+    if (atolyeCalisiyor()) return;   // geç gelmiş: bu arada yeni koşu başladı, sonuç kartı ona aittir
+    T.durduruluyor = false;
+    if (ev.ok) toast("APK hazır: " + String(ev.apk || "").split(/[\\/]/).pop() + (ev.boyut != null ? " (" + atolyeBoyut(ev.boyut) + ")" : ""), "ok");
+    else toast(ev.hata === "Durduruldu" ? "Atölye durduruldu." : "Atölye hatayla bitti.", ev.hata === "Durduruldu" ? "" : "bad");
+    if (ev.proje && T.secili === ev.proje) atolyeProjeYukle(ev.proje);
+    return;
+  }
+  if (atolyeCalisiyor()) return;   // başka (eski) bir koşunun sonucu
+  if (T.baslatiliyor && !ev.ok && (ev.proje == null || ev.proje === T.beklenen)){   // ajan başlamadı / iptal / Atölye reddetti
+    T.baslatiliyor = false; T.durduruluyor = false;
+    T.baslatmaHata = {proje: ev.proje ?? null, hata: String(ev.hata || "Atölye başlatılamadı.")};
+    toast("Atölye başlatılamadı: " + T.baslatmaHata.hata, "bad");
+  }
+}
+function atolyeOlay(ev){
+  const T = S.atolye;
+  switch (ev.type){
+    case "snapshot": {
+      if (ev.atolye) atolyeDurumAl(ev.atolye);
+      // açık Atölye izin kartlarını anlık görüntüyle eşitle (bağlantı koparken cevaplanmış/gelmiş olabilir)
+      const A = S.ajan, liste = ((ev.ajan && ev.ajan.bekleyen) || []).filter(b => b && b.no === "atolye");
+      const ids = new Set(liste.map(b => b.istek_id));
+      for (const [id, iz] of Object.entries(A.bekleyen)) if (iz.no === "atolye" && !ids.has(id)){ iz.karar = "kapali"; delete A.bekleyen[id]; }
+      for (const b of liste) ajanIzinEkle(b);
+      break; }
+    case "atolye_baslatma": T.baslatiliyor = true; T.sonOlay = Date.now(); if (ev.proje != null) T.beklenen = ev.proje; break;
+    case "atolye_durum": atolyeDurumAl(ev.durum); break;
+    case "atolye_asama": {
+      const c = T.canli, s = c && (c.asamalar || []).find(x => x.ad === ev.ad);
+      if (!s || !ev.durum) break;
+      if (ev.durum === "suruyor"){ T.asamaBas[ev.ad] = Date.now(); T.sonAsamaAd = ev.ad; }
+      else if (s.durum === "suruyor" && T.asamaBas[ev.ad]) s.sure = (Date.now() - T.asamaBas[ev.ad]) / 1000;   // kesin süre sonraki durum olayıyla gelir
+      s.durum = ev.durum;
+      break; }
+    case "atolye_gunluk": atolyeGunlukEkle(ev.kaynak === "derleme" ? "derleme" : "ajan", String(ev.metin ?? "")); break;
+    case "atolye_arac":
+      if (ev.tip === "arac"){
+        if (!T.sonArac || T.sonArac.id !== ev.id) T.sonArac = {id:ev.id, arac:"", baslik:"", girdi:null, durum:"pending", karar:null};
+        for (const k of ["arac","baslik","girdi","durum"]) if (ev[k] !== undefined && ev[k] !== null) T.sonArac[k] = ev[k];
+      } else if (ev.tip === "karar" && T.sonArac && T.sonArac.id === ev.id){ T.sonArac.karar = ev.karar; T.sonArac.neden = ev.neden || ""; }
+      break;
+    case "atolye_sonuc": atolyeSonuc(ev); break;
+  }
+  atolyeCiz();
+}
+function atolyeDurumdan(d){   // /api/durum yoklaması: yalnız başlatma bayrağı (durumun kendisi SSE'den gelir)
+  const T = S.atolye;
+  if (Date.now() - T.sonOlay > 4000 && !atolyeCalisiyor() && T.baslatiliyor !== !!d.atolye_baslatiliyor){
+    T.baslatiliyor = !!d.atolye_baslatiliyor; atolyeCiz();
+  }
+}
+async function atolyeProjeListele(){
+  const r = await api("/api/atolye/projeler");
+  if (r._status === 200){ S.atolye.projeler = r.projeler || []; atolyeCiz(); }
+}
+async function atolyeProjeYukle(ad){
+  const r = await api("/api/atolye/proje?ad=" + encodeURIComponent(ad));
+  if (r._status !== 200){ toast(r.hata || "Proje açılamadı", "bad"); return; }
+  S.atolye.yuklenen = r; atolyeCiz();
+}
+async function atolyeAracYukle(zorla){
+  const T = S.atolye;
+  if (T.aracYukleniyor || (!zorla && T.arac && Date.now() - T.aracZaman < 60000)) return;
+  T.aracYukleniyor = true; atolyeCiz();
+  try {
+    const r = await api("/api/atolye/arac-durumu");
+    if (r._status === 200){ T.arac = r; T.aracZaman = Date.now(); } else toast(r.hata || "Araç durumu alınamadı", "bad");
+  } catch (e){ toast("Araç durumu alınamadı.", "bad"); }
+  finally { T.aracYukleniyor = false; atolyeCiz(); }
+}
+
+// ---- çizim
+let atolyeKare = 0;
+function atolyeCiz(){
+  atolyeRozet();
+  if (S.view !== "atolye" || atolyeKare) return;
+  atolyeKare = requestAnimationFrame(() => { atolyeKare = 0; atolyeCizHemen(); });
+}
+function atolyeRozet(){
+  const T = S.atolye, b = $("#navAtolyeBadge"), n = Object.values(S.ajan.bekleyen).filter(x => x.no === "atolye").length;
+  if (n){ b.className = "badge ask"; b.textContent = n; b.hidden = false; }
+  else if (atolyeCalisiyor()){ b.className = "badge"; b.textContent = "%" + Math.floor(T.canli.yuzde || 0); b.hidden = false; }
+  else if (T.baslatiliyor){ b.className = "badge"; b.textContent = "…"; b.hidden = false; }
+  else b.hidden = true;
+}
+function atolyeCizHemen(){
+  const T = S.atolye, g = atolyeGorunen(), d = g.d, calisan = g.canli && atolyeCalisiyor(), mesgul = atolyeMesgul();
+  atolyeAracCiz(); atolyeProjeCiz();
+  $("#atolyeTarifKart").hidden = !(g.ad == null && !mesgul);
+  $("#btnAtolyeOlustur").disabled = mesgul || T.gonderiliyor || !!(T.arac && !T.arac.hazir);
+  $("#btnAtolyeOlustur").textContent = T.gonderiliyor ? "Gönderiliyor…" : "Oluştur";
+  $("#atolyeOnay").checked = $("#atolyeOnay2").checked = T.onay;
+
+  const baslatma = T.baslatiliyor && !atolyeCalisiyor() && (T.beklenen == null ? g.ad == null : g.ad === T.beklenen);
+  const isGoster = baslatma || calisan || !!(d && (d.asamalar || []).length);
+  $("#atolyeIs").hidden = !isGoster;
+  if (isGoster){
+    $("#atolyeBaslik").textContent = (d && (d.uygulama || d.proje)) || g.ad || "Yeni proje";
+    const cip = $("#atolyeCipler");
+    const at = baslatma ? ["başlatılıyor", "warn"] : atolyeAsamaTr(d && d.asama);
+    const deneme = d && d.deneme >= 1 && (calisan && ["derleme","duzeltme"].includes(d.asama) || d.deneme > 1) ? `Deneme ${d.deneme}/${ATOLYE_DENEME}` : "";
+    const cipHtml = chip(at[0], at[1]) + (deneme ? chip(deneme, d.deneme > 1 ? "warn" : "") : "") + (calisan && T.onay ? chip("onay modu", "") : "");
+    if (cip._html !== cipHtml){ cip._html = cipHtml; cip.innerHTML = cipHtml; }   // chip() metni esc'ten geçirir
+    const dur = $("#btnAtolyeDurdur");
+    dur.hidden = !(calisan || baslatma);
+    dur.disabled = T.durduruluyor;
+    dur.textContent = T.durduruluyor ? "Durduruluyor…" : "⏹ Durdur";
+    const bas = $("#atolyeBaslatma"), basHtml = baslatma ? atolyeBaslatmaHtml() : "";
+    if (bas._html !== basHtml){ bas._html = basHtml; bas.innerHTML = basHtml; }
+    $("#atolyeIlerleme").hidden = !d || baslatma;
+    if (d && !baslatma){
+      $("#atolyeBar").style.width = Math.min(100, Math.max(0, d.yuzde || 0)) + "%";
+      $("#atolyeSatir").textContent = atolyeSatir(d, calisan);
+    }
+    const sa = $("#atolyeSonArac"), a = calisan ? T.sonArac : null;
+    sa.hidden = !a;
+    if (a){
+      const dd = AJ_ARAC_DURUM[a.durum] || [a.durum || "", ""], kd = ajanKaradi(a);
+      sa.textContent = "🛠 " + (a.arac || "araç") + " · " + ajKisalt(ajOzet(a.girdi) || a.baslik, 160) + " · " + dd[0] + (kd ? " · " + kd[0] : "");
+    }
+    atolyeIzinCiz();
+    atolyeAsamaCiz(g);
+    const kutu = $("#atolyeGunlukKutu");
+    kutu.hidden = !g.canli || (!calisan && !Object.keys(T.gunluk).length);   // günlük yalnız bu oturumda tutulur
+    if (g.canli) atolyeGunlukCiz(g);
+  }
+  atolyeSonucCiz(g);
+  $("#atolyeIstekKart").hidden = !(g.ad && !mesgul && (d || (T.yuklenen && T.yuklenen.ad === g.ad)));
+  $("#btnAtolyeIstek").disabled = T.gonderiliyor || !!(T.arac && !T.arac.hazir);
+}
+function atolyeSatir(d, calisan){
+  const y = Math.floor(d.yuzde || 0);
+  if (!calisan) return `%${y} · ${atolyeAsamaTr(d.asama)[0]}` + (d.gecen_sn ? ` · toplam ${fmtSaat(d.gecen_sn)}` : "");
+  const k = Math.max(0, (d.kalan_sn || 0) - (Date.now() - S.atolye.alindi) / 1000);
+  const bitis = new Date(Date.now() + k * 1000).toLocaleTimeString("tr-TR", {hour:"2-digit", minute:"2-digit"});
+  return `%${y} · kalan ~${Math.max(1, Math.ceil(k / 60))} dk · bitiş ≈ ${bitis}`;
+}
+function atolyeBaslatmaHtml(){
+  const A = S.ajan, m = A.motor || {}, b = A.bilgi || {};
+  let h;
+  if (m.durum === "yukleniyor"){
+    const y = m.yukleme;
+    h = y ? ajIlerleme("Model yükleniyor", y.yuzde, Math.max(0, y.tahmini_sn - y.gecen_sn), y.tahmin) : ajIlerleme("Model yükleniyor…");
+  } else if (b.durum === "bagli") h = ajIlerleme("Atölye başlatılıyor…");
+  else if (b.durum === "baglaniyor" || m.durum === "hazir") h = ajIlerleme("Goose bağlanıyor…");
+  else h = ajIlerleme("Motor ve ajan başlatılıyor…");
+  return `<div class="mini" style="margin-top:8px">Atölye, Ajan sekmesiyle aynı yerel motoru ve Goose ajanını kullanır; önce onlar başlatılıyor.</div>` + h;
+}
+function atolyeAracCiz(){
+  const T = S.atolye, a = T.arac, el = $("#atolyeArac");
+  atolyeKoy(el, JSON.stringify([a, T.aracYukleniyor]), el => {
+    const satir = ajEl("div", "row");
+    satir.appendChild(ajEl("b", "", "Android araçları:"));
+    if (!a) satir.appendChild(ajEl("span", "mini", T.aracYukleniyor ? "denetleniyor…" : "bilinmiyor"));
+    else {
+      const eks = (a.eksikler || []).join(" | ").toLowerCase();
+      const c = (ok, metin) => satir.appendChild(ajEl("span", "chip " + (ok ? "ok" : "bad"), (ok ? "✓ " : "✗ ") + metin));
+      c(!!a.jdk && !eks.includes("jdk"), "JDK" + (a.jdk_surum ? " " + a.jdk_surum : ""));
+      c(!!a.sdk && !eks.includes("platform 36"), "SDK" + (a.platform ? " " + String(a.platform).replace(/^android-/, "") : ""));
+      c(!!a.build_tools, "Build-tools" + (a.build_tools ? " " + a.build_tools : ""));
+      c(!!a.adb, "adb");
+      const n = (a.cihazlar || []).length;
+      satir.appendChild(ajEl("span", "chip " + (n ? "ok" : ""), n ? "telefon: bağlı" + (n > 1 ? ` (${n})` : "") : "telefon: bağlı değil"));
+      if (a.sahte) satir.appendChild(ajEl("span", "chip warn", "test kancası"));
+    }
+    satir.appendChild(ajEl("span", "spacer"));
+    const yb = ajEl("button", "btn sm", T.aracYukleniyor ? "Denetleniyor…" : "↻ Denetle");
+    yb.disabled = T.aracYukleniyor; yb.onclick = () => atolyeAracYukle(true);
+    satir.appendChild(yb);
+    el.appendChild(satir);
+    if (a && !a.hazir){
+      const r2 = ajEl("div", "row");
+      const e = ajEl("span", "mini", "Eksik: " + ((a.eksikler || []).join(", ") || "bilinmiyor")); e.style.color = "var(--bad)";
+      r2.appendChild(e);
+      const kb = ajEl("button", "btn sm pri", "Nasıl kurulur?"); kb.onclick = atolyeAracKur;
+      r2.appendChild(kb);
+      el.appendChild(r2);
+    }
+  });
+}
+function atolyeProjeCiz(){
+  const T = S.atolye, el = $("#atolyeProjeler"), g = atolyeGorunen(), c = T.canli, calisan = atolyeCalisiyor() ? c.proje : null;
+  const imza = JSON.stringify([T.projeler.map(p => [p.ad, p.uygulama, p.asama, p.yuzde, !!p.apk, p.tarif]), g.ad, calisan,
+                               calisan ? [c.asama, Math.floor(c.yuzde || 0)] : 0, !!(S.durum && S.durum.klasor)]);
+  atolyeKoy(el, imza, el => {
+    if (!T.projeler.length) el.appendChild(ajEl("div", "mini", S.durum && S.durum.klasor ? "Henüz proje yok." : "Önce Ana Sayfa'dan bir Heretic klasörü seçin."));
+    for (const p of T.projeler){
+      const d = ajEl("div", "atolye-proje" + (p.ad === g.ad ? " on" : ""));
+      d.appendChild(ajEl("b", "", (p.ad === calisan ? "● " : "") + (p.uygulama || p.ad)));
+      const durum = p.ad === calisan ? `${atolyeAsamaTr(c.asama)[0]} · %${Math.floor(c.yuzde || 0)}` : (p.apk ? "APK hazır" : atolyeAsamaTr(p.asama)[0]);
+      d.appendChild(ajEl("span", "mini", (p.uygulama && p.uygulama !== p.ad ? p.ad + " · " : "") + durum));
+      d.title = p.tarif || p.ad;
+      d.onclick = () => atolyeSec(p.ad);
+      el.appendChild(d);
+    }
+  });
+}
+function atolyeIzinCiz(){
+  const el = $("#atolyeIzinler"), liste = Object.values(S.ajan.bekleyen).filter(x => x.no === "atolye");
+  atolyeKoy(el, JSON.stringify(liste.map(x => [x.istek_id, x.gonderildi, x.karar])), el => {
+    for (const iz of liste) el.appendChild(ajanIzinKart(iz));   // Ajan sekmesinin kart bileşeni ("hep" düğmesi yok: hep_gizli)
+  });
+}
+function atolyeGunlukHedef(g){
+  const T = S.atolye, liste = (g.d && g.d.asamalar) || [];
+  if (!g.canli) return null;
+  if (T.gunlukAd && liste.some(s => s.ad === T.gunlukAd)) return T.gunlukAd;
+  const s = liste.find(x => x.durum === "suruyor");
+  return s ? s.ad : T.sonAsamaAd;
+}
+function atolyeAsamaCiz(g){
+  const T = S.atolye, d = g.d || {}, el = $("#atolyeAsamalar"), liste = d.asamalar || [], sec = atolyeGunlukHedef(g);
+  el.hidden = !liste.length;
+  atolyeKoy(el, JSON.stringify([liste.map(s => [s.ad, s.durum, s.sure, s.baslik]), d.adim_sayisi, d.asama, d.gecen_sn, sec, g.canli]), el => {
+    for (const s of liste){
+      const [ik, ac] = ATOLYE_DURUM[s.durum] || ["·", String(s.durum || "")];
+      const r = ajEl("div", "atolye-asama " + (ATOLYE_DURUM[s.durum] ? s.durum : "") + (s.ad === sec ? " on" : ""));
+      r.title = ac;
+      r.appendChild(ajEl("span", "ik", ik));
+      r.appendChild(ajEl("span", "ad", atolyeAsamaEtiket(s, d)));
+      if (s.ad === sec) r.appendChild(ajEl("span", "mini", "▸ günlük")).style.flex = "none";
+      const su = ajEl("span", "sure", s.durum === "atlandi" ? "atlandı" : s.sure != null ? fmtSaat(s.sure) : s.durum === "suruyor" ? "…" : "");
+      if (s.durum === "suruyor" && g.canli) su.dataset.canli = s.ad;
+      r.appendChild(su);
+      if (g.canli) r.onclick = () => {
+        const cal = (liste.find(x => x.durum === "suruyor") || {}).ad;
+        T.gunlukAd = s.ad === cal ? null : s.ad; atolyeCiz();
+      };
+      else r.style.cursor = "default";
+      el.appendChild(r);
+    }
+    const son = d.asama, tur = son === "bitti" ? "bitti" : son === "hata" ? "hata" : son === "durdu" ? "durdu" : "bekliyor";
+    const r = ajEl("div", "atolye-asama " + tur); r.style.cursor = "default";
+    r.appendChild(ajEl("span", "ik", ATOLYE_DURUM[tur][0]));
+    r.appendChild(ajEl("span", "ad", "Sonuç"));
+    r.appendChild(ajEl("span", "sure", tur !== "bekliyor" && d.gecen_sn ? fmtSaat(d.gecen_sn) : ""));
+    el.appendChild(r);
+  });
+  el.querySelectorAll("[data-canli]").forEach(x => { const b = T.asamaBas[x.dataset.canli]; if (b) x.textContent = fmtSaat((Date.now() - b) / 1000); });
+}
+function atolyeGunlukCiz(g){
+  const T = S.atolye, pre = $("#atolyeGunluk"), ad = atolyeGunlukHedef(g);
+  const s = ad && ((g.d && g.d.asamalar) || []).find(x => x.ad === ad);
+  $("#atolyeGunlukAd").textContent = s ? atolyeAsamaEtiket(s, g.d) : (ad || "—");
+  const anahtar = String(ad) + "|" + (T.gunlukSurum[ad] || 0);
+  if (T.gunlukCizili === anahtar) return;
+  const ayni = T.gunlukCizili != null && T.gunlukCizili.split("|")[0] === String(ad);
+  const yapisik = !ayni || pre.scrollHeight - pre.scrollTop - pre.clientHeight < 30;   // kullanıcı yukarı kaydırdıysa yerinde bırak
+  pre.textContent = (ad && T.gunluk[ad]) || (ad ? "Bu aşama için henüz günlük yok." : "Günlük, iş başlayınca burada görünür.");
+  if (yapisik) pre.scrollTop = pre.scrollHeight;
+  T.gunlukCizili = anahtar;
+}
+function atolyeSonucCiz(g){
+  const T = S.atolye, el = $("#atolyeSonuc"), d = g.d, calisan = g.canli && atolyeCalisiyor();
+  let hata = null, hataBaslik = "", apk = null, boyut = null, eski = false;
+  if (T.baslatmaHata && (T.baslatmaHata.proje ?? null) === (g.ad ?? null) && !atolyeMesgul()){
+    hata = T.baslatmaHata.hata; hataBaslik = "Başlatılamadı";
+  }
+  if (d && !calisan){
+    const y = T.yuklenen && T.yuklenen.ad === g.ad ? T.yuklenen : null;
+    if (d.asama === "bitti" && d.apk){ apk = d.apk; boyut = d.boyut; }
+    else if (y && y.apk){ apk = y.apk; boyut = y.boyut; eski = d.asama === "hata" || d.asama === "durdu"; }
+    if (!hata && (d.asama === "hata" || d.asama === "durdu")){
+      hata = d.hata || (d.asama === "durdu" ? "Durduruldu" : "Bilinmeyen hata"); hataBaslik = d.asama === "durdu" ? "Durduruldu" : "Başarısız";
+    }
+  }
+  const goster = !!(hata || apk);
+  el.hidden = !goster;
+  if (!goster) return;
+  atolyeKoy(el, JSON.stringify([g.ad, hata, hataBaslik, apk, boyut, eski, T.yukleniyor]), el => {
+    el.appendChild(ajEl("h2", "", "Sonuç"));
+    if (hata){
+      const r = ajEl("div", "row"); r.appendChild(ajEl("span", "chip " + (hataBaslik === "Durduruldu" ? "" : "bad"), hataBaslik)); el.appendChild(r);
+      if (hata !== "Durduruldu") el.appendChild(ajEl("pre", "atolye-hata", ajKisalt(hata, 8000)));
+    }
+    if (apk){
+      const r = ajEl("div", "row"); r.style.marginTop = hata ? "12px" : "0";
+      r.appendChild(ajEl("span", "atolye-apk", "📦 " + String(apk).split(/[\\/]/).pop()));
+      if (boyut != null) r.appendChild(ajEl("span", "mini", atolyeBoyut(boyut)));
+      if (eski) r.appendChild(ajEl("span", "mini", "(önceki başarılı derleme)"));
+      el.appendChild(r);
+    }
+    if (g.ad){
+      const b = ajEl("div", "row"); b.style.marginTop = "12px";
+      const kg = ajEl("button", "btn sm", "📁 Klasörde göster"); kg.onclick = () => atolyeKlasor(g.ad); b.appendChild(kg);
+      if (apk){
+        const ty = ajEl("button", "btn sm pri", T.yukleniyor ? "Yükleniyor…" : "📱 Telefona yükle");
+        ty.disabled = T.yukleniyor; ty.onclick = () => atolyeTelefon(g.ad); b.appendChild(ty);
+      }
+      el.appendChild(b);
+    }
+  });
+}
+
+// ---- eylemler
+function atolyeGirdi(){
+  const T = S.atolye;
+  atolyeAracYukle(false);
+  atolyeProjeListele();
+  if (T.secili && !(T.canli && T.canli.proje === T.secili) && !(T.yuklenen && T.yuklenen.ad === T.secili)) atolyeProjeYukle(T.secili);
+  atolyeCiz();
+}
+async function atolyeSec(ad){
+  const T = S.atolye;
+  T.secili = ad; T.gunlukAd = null;
+  if (!atolyeMesgul()) T.beklenen = null;
+  atolyeCiz();
+  await atolyeProjeYukle(ad);
+}
+function atolyeYeniProje(){
+  const T = S.atolye;
+  if (atolyeMesgul()){ toast("Atölye çalışıyor; bitince yeni proje başlatabilirsiniz."); return; }
+  T.secili = null; T.yuklenen = null; T.baslatmaHata = null; T.beklenen = null;
+  atolyeCiz(); setTimeout(() => $("#atolyeTarif").focus(), 30);
+}
+function atolyeHataGoster(r){
+  if (r.goose_yok) S.ajan.goose = null;
+  if (r.arac_eksik) S.atolye.arac = {...(S.atolye.arac || {}), hazir:false, eksikler:r.eksikler || []};
+  toast(r.hata || ("İstek başarısız (HTTP " + r._status + ")"), "bad");
+}
+async function atolyeOlustur(){
+  const T = S.atolye, tarif = $("#atolyeTarif").value.trim();
+  if (!tarif){ toast("Önce uygulamanızı birkaç cümleyle anlatın.", "bad"); $("#atolyeTarif").focus(); return; }
+  if (atolyeMesgul() || T.gonderiliyor) return;
+  T.gonderiliyor = true; atolyeCiz();
+  let r;
+  try { r = await api("/api/atolye/yeni", {tarif, onay_modu:T.onay}); } finally { T.gonderiliyor = false; }
+  if (r._status !== 200){ atolyeHataGoster(r); atolyeCiz(); return; }
+  T.baslatmaHata = null; T.sonOlay = Date.now(); T.yuklenen = null;
+  if (!atolyeCalisiyor()){ T.baslatiliyor = true; T.secili = r.proje || null; T.beklenen = r.proje || null; }   // ilk atolye_durum gelene dek
+  $("#atolyeTarif").value = "";
+  atolyeCiz();
+}
+async function atolyeIstekGonder(){
+  const T = S.atolye, g = atolyeGorunen(), metin = $("#atolyeIstek").value.trim();
+  if (!g.ad) return;
+  if (!metin){ toast("Önce ne değişsin istediğinizi yazın.", "bad"); $("#atolyeIstek").focus(); return; }
+  if (atolyeMesgul() || T.gonderiliyor) return;
+  T.gonderiliyor = true; atolyeCiz();
+  let r;
+  try { r = await api("/api/atolye/istek", {proje:g.ad, metin, onay_modu:T.onay}); } finally { T.gonderiliyor = false; }
+  if (r._status !== 200){ atolyeHataGoster(r); atolyeCiz(); return; }
+  T.baslatmaHata = null; T.sonOlay = Date.now();
+  if (!atolyeCalisiyor()){ T.baslatiliyor = true; T.secili = g.ad; T.beklenen = g.ad; }
+  $("#atolyeIstek").value = "";
+  atolyeCiz();
+}
+async function atolyeDurdur(){
+  const ok = await confirmBox("Atölye durdurulsun mu?", "Çalışan adım yarıda kesilir. Yazılmış dosyalar projede kalır; sonra ek istekle devam edebilirsiniz.", [{label:"Vazgeç",value:false},{label:"Durdur",value:true,cls:"bad"}]);
+  if (!ok) return;
+  S.atolye.durduruluyor = true; atolyeCiz();
+  const r = await api("/api/atolye/durdur", {});
+  if (r._status !== 200){ S.atolye.durduruluyor = false; toast(r.hata || "Durdurulamadı", "bad"); atolyeCiz(); }
+}
+async function atolyeKlasor(ad){
+  const r = await api("/api/atolye/klasorde-goster", {proje:ad});
+  if (r._status !== 200) toast(r.hata || "Klasör açılamadı", "bad");
+}
+async function atolyeTelefon(ad){
+  const T = S.atolye;
+  if (T.yukleniyor) return;
+  T.yukleniyor = true; atolyeCiz();
+  let r;
+  try { r = await api("/api/atolye/yukle", {proje:ad}); } finally { T.yukleniyor = false; atolyeCiz(); }
+  if (r._status === 200){ toast("Telefona yüklendi" + (r.cihaz ? " (" + r.cihaz + ")" : "") + ".", "ok"); return; }
+  const ek = Array.isArray(r.cihazlar) && r.cihazlar.length ? "\nBağlı cihazlar: " + r.cihazlar.join(", ") : "";
+  if (r.cikti){
+    openModal(`<h3>${esc(r.hata || "Telefona yüklenemedi.")}</h3><pre class="atolye-hata">${esc(ajKisalt(r.cikti, 8000))}</pre><div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" id="btnAtolyeYukKapat">Kapat</button></div>`, false, "atolye-yukle");
+    $("#btnAtolyeYukKapat").onclick = closeModal;
+  } else toast((r.hata || "Telefona yüklenemedi.") + ek, "bad");
+}
+async function atolyeAracKur(){
+  const r = await api("/api/atolye/arac-kur", {});
+  if (r._status !== 200){ toast(r.hata || "Kurulum bilgisi alınamadı", "bad"); return; }
+  const eks = (r.eksikler || []).length ? `<p class="mini">Eksik: ${esc(r.eksikler.join(", "))}</p>` : "";
+  openModal(`<h3>Android araçlarını kurun</h3>${eks}<p style="white-space:pre-wrap;color:var(--muted)">${esc(r.yonerge || "")}</p>
+    <div class="row" style="justify-content:flex-end;margin-top:18px"><button class="btn" id="btnAtolyeKurKapat">Kapat</button><button class="btn pri" id="btnAtolyeKurDenetle">Yeniden denetle</button></div>`, false, "atolye-kur");
+  $("#btnAtolyeKurKapat").onclick = closeModal;
+  $("#btnAtolyeKurDenetle").onclick = () => { closeModal(); atolyeAracYukle(true); };
+}
+$("#btnAtolyeOlustur").onclick = atolyeOlustur;
+$("#btnAtolyeIstek").onclick = atolyeIstekGonder;
+$("#btnAtolyeDurdur").onclick = atolyeDurdur;
+$("#btnAtolyeYeniProje").onclick = atolyeYeniProje;
+$("#btnAtolyeYenile").onclick = () => { atolyeAracYukle(true); atolyeProjeListele(); if (S.atolye.secili) atolyeProjeYukle(S.atolye.secili); };
+$("#atolyeOnay").onchange = $("#atolyeOnay2").onchange = e => { S.atolye.onay = e.target.checked; atolyeCiz(); };
+$("#atolyeTarif").onkeydown = e => { if (e.key === "Enter" && e.ctrlKey){ e.preventDefault(); atolyeOlustur(); } };
+$("#atolyeIstek").onkeydown = e => { if (e.key === "Enter" && e.ctrlKey){ e.preventDefault(); atolyeIstekGonder(); } };
+setInterval(() => { if (S.view === "atolye" && atolyeCalisiyor()) atolyeCiz(); }, 1000);   // kalan süre / sürmekte olan aşamanın süresi
+
 // ---------------------------------------------------------------- kapanış
 $("#btnKapat").onclick = async () => {
   const running = S.job && S.job.state === "calisiyor";
-  const ok = await confirmBox("Uygulama kapatılsın mı?", running ? "Çalışan Heretic işlemi de kapatılacak! (Biten denemeler kayıtlıdır.) Yerel motor ve ajan da durdurulur." : "Yüklü sohbet modeli, yerel motor ve ajan da durdurulur.", [{label:"Vazgeç",value:false},{label:"Kapat",value:true,cls:running?"bad":"pri"}]);
+  const atl = atolyeMesgul() ? "\nÇalışan Atölye işi de durdurulacak." : "";
+  const ok = await confirmBox("Uygulama kapatılsın mı?", (running ? "Çalışan Heretic işlemi de kapatılacak! (Biten denemeler kayıtlıdır.) Yerel motor ve ajan da durdurulur." : "Yüklü sohbet modeli, yerel motor ve ajan da durdurulur.") + atl, [{label:"Vazgeç",value:false},{label:"Kapat",value:true,cls:running||atl?"bad":"pri"}]);
   if (!ok) return;
   await api("/api/kapat", {});
   document.body.innerHTML = `<div style="margin:auto;text-align:center;color:var(--muted)"><h1 style="color:var(--text)">Heretic Studio kapandı</h1>Bu pencereyi kapatabilirsiniz. Tekrar açmak için masaüstündeki “Heretic Studio” kısayolunu kullanın.</div>`;
@@ -1422,7 +1998,7 @@ $("#btnKapat").onclick = async () => {
 async function refreshAll(){ await refreshStatus(); await loadModels(); if (S.view === "calismalar") loadStudies(); }
 refreshAll().then(() => { if (!S.durum?.klasor) toast("Başlamak için Heretic klasörünüzü seçin."); });
 connect();
-setInterval(() => api("/api/durum").then(d => { S.durum = d; renderGpu(d.gpu); ajanDurumdan(d); }).catch(()=>{}), 3000);
+setInterval(() => api("/api/durum").then(d => { S.durum = d; renderGpu(d.gpu); ajanDurumdan(d); atolyeDurumdan(d); }).catch(()=>{}), 3000);
 </script>
 </body>
 </html>

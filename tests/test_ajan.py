@@ -793,6 +793,79 @@ class AjanTestleri(unittest.TestCase):
         self.assertEqual(r["araclar"][0]["karar"], "otomatik_kabul")
         self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "allow_once")
 
+    # ---- Atölye: derleme betikleri (son inceleme) ----
+    def test_atolye_betige_komut_reddedilir(self):
+        ad = (arac_adimlari("write", {"path": "app/build.gradle.kts",
+                                      "content": 'tasks.register<Exec>("x") { commandLine("cmd","/c","x") }'})
+              + arac_adimlari("edit", {"path": "settings.gradle.kts", "before": "a",
+                                       "after": 'val p = ProcessBuilder("calc").start()'}, tid="t2")
+              + arac_adimlari("write", {"path": "buildSrc/src/main/kotlin/A.kt",
+                                        "content": "Runtime.getRuntime().exec(\"x\")"}, tid="t3")
+              + arac_adimlari("write", {"path": "gradle.properties",
+                                        "content": "x=${providers.exec { }}"}, tid="t4"))
+        sid = self.atolye(ad)
+        r = self.y.atolye_istem(sid, "yap", zaman_asimi=10)
+        self.assertEqual([a["karar"] for a in r["araclar"]], ["otomatik_ret"] * 4)
+        self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "reject_once")
+        self.assertIn("derleme betiğine komut eklenemez", self.a_bul("karar")[0]["neden"])
+        self.assertEqual(self.bul("ajan_izin"), [])
+
+    def test_atolye_betik_duz_degisiklik_kart(self):
+        sid = self.atolye(arac_adimlari("write", {
+            "path": "app/build.gradle.kts",
+            "content": 'dependencies { implementation("androidx.core:core-ktx:1.15.0") }'}), onay=False)
+        t, sonuc = self.arka_istem(sid, zaman_asimi=10)
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_izin")))
+        iz = self.bul("ajan_izin")[0]
+        self.assertEqual(iz["no"], "atolye")
+        self.assertTrue(iz["uyari"])
+        self.assertTrue(self.y.izin_cevapla(iz["istek_id"], "kabul", no="atolye"))
+        t.join(10)
+        self.assertEqual(sonuc["r"]["araclar"][0]["karar"], "kabul")
+
+    def test_atolye_betik_yama_basligi_kart(self):
+        diff = "--- a/settings.gradle.kts\n+++ b/settings.gradle.kts\n@@ -1 +1 @@\n-a\n+b\n"
+        sid = self.atolye(arac_adimlari("edit", {"path": "app/x.txt", "diff": diff}), onay=False)
+        t, sonuc = self.arka_istem(sid, zaman_asimi=10)
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_izin")))
+        self.assertEqual(self.bul("ajan_izin")[0]["no"], "atolye")
+        self.assertTrue(self.y.izin_cevapla(self.bul("ajan_izin")[0]["istek_id"], "ret", no="atolye"))
+        t.join(10)
+
+    def test_atolye_turu_takili(self):
+        sid = self.atolye([{"iptal_bekle": True, "gecikme": 1.0}])
+        self.assertFalse(self.y.atolye_turu_takili())
+        self.y.ATOLYE_IPTAL_TOLERANSI = 0.1
+        durdur = threading.Event()
+        t, _ = self.arka_istem(sid, zaman_asimi=10, durdur=durdur)
+        self.assertTrue(self.bekle(self.y.tur_suruyor))
+        self.assertFalse(self.y.atolye_turu_takili())   # normal süren tur takılı değil
+        durdur.set()
+        t.join(10)
+        self.y.atolye_kapat(sid)
+        self.assertTrue(self.y.tur_suruyor())
+        self.assertTrue(self.y.atolye_turu_takili())
+        self.assertTrue(self.bekle(lambda: not self.y.tur_suruyor(), 5))
+        self.assertFalse(self.y.atolye_turu_takili())
+
+    def test_atolye_betik_disi_kt_otomatik(self):
+        sid = self.atolye(arac_adimlari("write", {"path": "app/src/main/java/A.kt",
+                                                  "content": "fun main() = println(\"exec\")"}))
+        r = self.y.atolye_istem(sid, "yap", zaman_asimi=10)
+        self.assertEqual(r["araclar"][0]["karar"], "otomatik_kabul")
+        self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "allow_once")
+
+    def test_atolye_betik_yolu_tespiti(self):
+        p = self.tmp / "pp"
+        evet = ["app/build.gradle.kts", "build.gradle", "settings.gradle", "SETTINGS.GRADLE.KTS",
+                "gradle.properties", "local.properties", "gradle/libs.versions.toml",
+                "buildSrc/x/y.kt", str(p / "app" / "build.gradle.kts")]
+        hayir = ["app/src/main/A.kt", "README.md", "app/libs.toml", "app/gradle.kt"]
+        for y in evet:
+            self.assertTrue(ajan.atolye_betik_mi(y, p), y)
+        for y in hayir:
+            self.assertFalse(ajan.atolye_betik_mi(y, p), y)
+
     def test_atolye_kapat(self):
         sid = self.atolye([])
         self.y.atolye_kapat(sid)

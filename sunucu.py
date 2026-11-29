@@ -1016,8 +1016,29 @@ TELEFON_YOK_MESAJI = ("Bağlı telefon bulunamadı. Telefonu USB kablosuyla bağ
                       "USB hata ayıklamayı açın ve telefonda çıkan izni onaylayın.")
 
 
+ATOLYE_HAZIRLIK_MESAJI = "Şablon hazırlanıyor (Gradle önbelleği). Bitmesini bekleyin ya da Atölye'yi durdurun."
+ATOLYE_DOSYA_HATASI = ("Proje klasörü hazırlanamadı (şablon kopyalanamadı). Atölye şablonunun (sablonlar klasörü) "
+                       "exe'nin yanında olduğunu ve Heretic klasörüne yazılabildiğini denetleyin.")
+
+
 def atolye_mesgul():
     return bool(ATOLYE.calisiyor() or ATOLYE_BASLAT_KILIDI.locked())
+
+
+def atolye_hazirlik_suruyor():
+    try:
+        return bool(ATOLYE.hazirlik_suruyor())
+    except AttributeError:
+        return False
+
+
+def ajan_tur_mesaji(varsayilan):
+    """Ajan meşgulken: takılı (iptal edilmiş) Atölye turuysa yeniden başlatma ipucu verir."""
+    try:
+        takili = bool(AJAN.atolye_turu_takili())
+    except Exception:  # noqa: BLE001 - eski/sahte ajan
+        takili = False
+    return atolye.ATOLYE_TAKILI_TUR_MESAJI if takili else varsayilan
 
 
 def atolye_proje_yolu(folder, ad):
@@ -1084,6 +1105,11 @@ def atolye_proje_bilgisi(yol: Path):
 def atolye_arac_bilgisi():
     d = atolye.android_arac_durumu()
     d["cihazlar"] = atolye.adb_cihazlar(d) if d.get("adb") else []
+    d["gradle_hazir"] = bool(atolye.gradle_onbellek_hazir())   # sıcak önbellek: "Şablonu hazırla" gerekmez
+    try:
+        d["hazirlik"] = ATOLYE.hazirlik_durumu()
+    except AttributeError:
+        d["hazirlik"] = {"suruyor": False, "son": None}
     return d
 
 
@@ -1109,6 +1135,8 @@ def atolye_baslat_is(folder, yol, sahte, islem, proje):
             proje = proje or ad
     except AtolyeAracEksik as e:
         hata = str(e)
+    except OSError as e:   # şablon kopyalama: İngilizce Windows hatası yerine Türkçe mesaj
+        hata = f"{ATOLYE_DOSYA_HATASI} ({e})"
     except Exception as e:  # noqa: BLE001 - ValueError/RuntimeError Türkçe mesaj taşır
         hata = str(e) or "Atölye başlatılamadı."
     finally:
@@ -1123,8 +1151,10 @@ def atolye_calistir(folder, islem, proje=None):
     değilse ajan_baslat_is arka planda çalışır ve islem() ondan sonra çağrılır (baslatiliyor=True)."""
     if atolye_mesgul():
         return 409, {"hata": ATOLYE_CALISIYOR_MESAJI}
+    if atolye_hazirlik_suruyor():
+        return 409, {"hata": ATOLYE_HAZIRLIK_MESAJI}
     if AJAN.tur_suruyor():
-        return 409, {"hata": ATOLYE_AJAN_TURU_MESAJI}
+        return 409, {"hata": ajan_tur_mesaji(ATOLYE_AJAN_TURU_MESAJI)}
     arac = atolye.android_arac_durumu()
     if not arac.get("hazir"):
         return 409, _atolye_arac_eksik(AtolyeAracEksik(arac.get("eksikler")))
@@ -1133,6 +1163,8 @@ def atolye_calistir(folder, islem, proje=None):
             ad = islem()
         except AtolyeAracEksik as e:
             return 409, _atolye_arac_eksik(e)
+        except OSError as e:
+            return 500, {"hata": f"{ATOLYE_DOSYA_HATASI} ({e})"}
         except ValueError as e:
             return 400, {"hata": str(e) or "Geçersiz istek."}
         except RuntimeError as e:
@@ -1669,7 +1701,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(404, {"hata": "Sohbet bulunamadı."})
             except RuntimeError as e:
                 m = str(e)
-                return self._json(409, {"hata": "Önceki tur sürüyor, bitmesini bekleyin." if m == "tur sürüyor" else m})
+                return self._json(409, {"hata": ajan_tur_mesaji("Önceki tur sürüyor, bitmesini bekleyin.")
+                                        if m == "tur sürüyor" else m})
         if path == "/api/ajan/adlandir":
             try:
                 no = int(body.get("no"))
@@ -1726,6 +1759,20 @@ class Handler(BaseHTTPRequestHandler):
         folder = aktif_klasor()
         if not folder or not folder.exists():
             return self._json(400, {"hata": "Önce bir Heretic klasörü seçin."})
+        if path == "/api/atolye/sablon-hazirla":   # tasarım §7.6: Gradle önbelleğini ısıtır (arka planda)
+            if atolye_mesgul() or not ATOLYE_BASLAT_KILIDI.acquire(blocking=False):
+                return self._json(409, {"hata": ATOLYE_CALISIYOR_MESAJI})
+            try:   # başlatma kilidi: Atölye başlatmasıyla aynı anda rezerve edilmesin
+                ATOLYE.hazirla(folder)
+            except AtolyeAracEksik as e:
+                return self._json(409, _atolye_arac_eksik(e))
+            except RuntimeError as e:
+                m = str(e)
+                return self._json(409, {"hata": ATOLYE_CALISIYOR_MESAJI if m == "Atölye çalışıyor"
+                                        else (ATOLYE_HAZIRLIK_MESAJI if "hazırlanıyor" in m else m)})
+            finally:
+                ATOLYE_BASLAT_KILIDI.release()
+            return self._json(200, {"ok": True})
         onay = bool(body.get("onay_modu"))
         if path == "/api/atolye/yeni":
             tarif = body.get("tarif")

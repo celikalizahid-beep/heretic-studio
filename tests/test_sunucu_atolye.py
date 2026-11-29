@@ -65,6 +65,17 @@ class SahteAtolye:
     def projeler(self, klasor):
         return [{"ad": "P1", "asama": "bitti"}]
 
+    def hazirlik_suruyor(self):
+        return False
+
+    def hazirlik_durumu(self):
+        return {"suruyor": False, "son": None}
+
+    def hazirla(self, klasor):
+        self.cagrilar.append(("hazirla", Path(klasor)))
+        if self.hata:
+            raise self.hata
+
 
 class BagliAjan(tsa.SahteAjan):
     def __init__(self, durum="bagli"):
@@ -458,6 +469,111 @@ class SahteGradle(unittest.TestCase):
                 mock.patch.object(atolye, "DONMUS", True):
             d = atolye.Derleme(self.tmp, {}, lambda s: None)
             self.assertTrue(d._komut()[0].endswith("gradlew.bat"))
+
+
+class SonIncelemeSunucu(AtolyeTemel):
+    def test_yeni_oserror_turkce_500(self):
+        sunucu.ATOLYE.hata = FileNotFoundError(2, "The system cannot find the path specified", "sablonlar")
+        kod, d = self.post("/api/atolye/yeni", {"tarif": "x"})
+        self.assertEqual(kod, 500)
+        self.assertIn("Proje klasörü", d["hata"])
+        self.assertNotIn("Traceback", d["hata"])
+
+    def test_yeni_baslatma_yolunda_oserror_turkce(self):
+        sunucu.AJAN = BagliAjan(durum="durdu")
+        sunucu.ATOLYE.hata = PermissionError(13, "Access is denied", "Projeler")
+        with mock.patch.dict(os.environ, {"HS_SAHTE_ACP": "1"}):
+            self.assertEqual(self.post("/api/atolye/yeni", {"tarif": "x"})[0], 200)
+            e = self.olay_bekle("atolye_sonuc")
+        self.assertIn("Proje klasörü", e["hata"])
+
+    def test_takili_tur_409_ipucu(self):
+        sunucu.AJAN.tur_suruyor = lambda: True
+        sunucu.AJAN.atolye_turu_takili = lambda: True
+        kod, d = self.post("/api/atolye/yeni", {"tarif": "x"})
+        self.assertEqual(kod, 409)
+        self.assertIn("Ajanı yeniden başlatın", d["hata"])
+        sunucu.AJAN.atolye_turu_takili = lambda: False
+        self.assertNotIn("yeniden başlatın", self.post("/api/atolye/yeni", {"tarif": "x"})[1]["hata"])
+
+    def test_sablon_hazirla_sahte(self):
+        kod, d = self.post("/api/atolye/sablon-hazirla")
+        self.assertEqual((kod, d), (200, {"ok": True}))
+        self.assertEqual(sunucu.ATOLYE.cagrilar, [("hazirla", self.tmp)])
+
+    def test_sablon_hazirla_atolye_calisirken_409(self):
+        sunucu.ATOLYE._calisiyor = True
+        kod, d = self.post("/api/atolye/sablon-hazirla")
+        self.assertEqual(kod, 409)
+        self.assertIn("Atölye", d["hata"])
+        sunucu.ATOLYE._calisiyor = False
+        self.assertTrue(sunucu.ATOLYE_BASLAT_KILIDI.acquire(False))
+        try:
+            self.assertEqual(self.post("/api/atolye/sablon-hazirla")[0], 409)
+        finally:
+            sunucu.ATOLYE_BASLAT_KILIDI.release()
+        self.assertEqual(sunucu.ATOLYE.cagrilar, [])
+
+    def test_sablon_hazirla_arac_eksik_409(self):
+        sunucu.ATOLYE.hata = atolye.AtolyeAracEksik(["JDK"])
+        kod, d = self.post("/api/atolye/sablon-hazirla")
+        self.assertEqual(kod, 409)
+        self.assertEqual(d["eksikler"], ["JDK"])
+
+    def test_arac_durumu_gradle_hazir_ve_hazirlik(self):
+        with mock.patch.object(atolye, "gradle_onbellek_hazir", return_value=True):
+            kod, d = self.get("/api/atolye/arac-durumu")
+        self.assertEqual(kod, 200)
+        self.assertIs(d["gradle_hazir"], True)
+        self.assertEqual(d["hazirlik"], {"suruyor": False, "son": None})
+
+    def test_guvenlik_sablon_hazirla(self):
+        u = "/api/atolye/sablon-hazirla"
+        self.assertEqual(self.istek("POST", u, ham=b"{}", basliklar={"Content-Type": "text/plain"})[0], 415)
+        self.assertEqual(self.istek("POST", u, {}, {"Origin": "http://evil.example"})[0], 403)
+        self.assertEqual(sunucu.ATOLYE.cagrilar, [])
+
+
+class SablonHazirlaGercek(tsa.SunucuTemel):
+    """Gerçek Atolye + sahte Gradle ile /api/atolye/sablon-hazirla."""
+
+    def test_hazirla_200_409_temizlik(self):
+        ortam = {"ATOLYE_SAHTE_GRADLE": "1", "SAHTE_GRADLE_BEKLE": "0.3", "GRADLE_USER_HOME": str(self.tmp / "guh")}
+        olaylar = sunucu.BUS.subscribe()
+        self.addCleanup(sunucu.BUS.unsubscribe, olaylar)
+        with mock.patch.dict(os.environ, ortam):
+            gercek = atolye.Atolye(sunucu.AJAN, sunucu.BUS.publish)
+            with mock.patch.object(sunucu, "ATOLYE", gercek):
+                kod, d = self.post("/api/atolye/sablon-hazirla")
+                self.assertEqual((kod, d), (200, {"ok": True}))
+                kod, d = self.post("/api/atolye/sablon-hazirla")
+                self.assertEqual(kod, 409)
+                self.assertIn("hazırlanıyor", d["hata"])
+                kod, d = self.post("/api/atolye/yeni", {"tarif": "x"})
+                self.assertEqual(kod, 409)
+                self.assertIn("hazırlanıyor", d["hata"])
+                kod, a = self.get("/api/atolye/arac-durumu")
+                self.assertTrue(a["hazirlik"]["suruyor"])
+                self.assertIs(a["gradle_hazir"], False)
+                son, satirlar = None, []
+                bitis = time.time() + 30
+                while time.time() < bitis and son is None:
+                    try:
+                        e = olaylar.get(timeout=0.2)
+                    except queue.Empty:
+                        continue
+                    if e.get("type") == "atolye_hazirlik":
+                        satirlar.append(e)
+                        if e["durum"] in ("bitti", "hata", "durdu"):
+                            son = e
+                self.assertIsNotNone(son, satirlar)
+                self.assertEqual(son["durum"], "bitti", son)
+                self.assertTrue(satirlar[0]["soguk"])
+                self.assertTrue(any("BUILD SUCCESSFUL" in (e.get("metin") or "") for e in satirlar))
+                self.assertFalse((self.tmp / "Projeler" / ".hazirlik").exists())
+                self.assertEqual(self.get("/api/atolye/projeler")[1]["projeler"], [])
+                kod, a = self.get("/api/atolye/arac-durumu")
+                self.assertEqual(a["hazirlik"]["son"]["durum"], "bitti")
 
 
 class UctanUca(tsa.SunucuTemel):

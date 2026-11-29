@@ -1071,26 +1071,67 @@ def _yol_parcalari(p: Path) -> list:
     return [x.rstrip(". ").casefold() if x.rstrip(". ") else x.casefold() for x in p.parts]
 
 
+def _atolye_goreli(yol: str, cwd: Path):
+    """Yolun cwd'ye göre parçaları (casefold); boş yol / proje dışı -> None. Çözülemezse hata yükseltir."""
+    p = os.path.expanduser(os.path.expandvars(_uri_coz(str(yol)).strip().strip("\"'")))
+    if not p:
+        return None
+    pp = Path(p)
+    if not pp.is_absolute():
+        pp = Path(cwd) / pp
+    hedef = _yol_parcalari(pp.resolve())
+    kok = _yol_parcalari(Path(cwd).resolve())
+    if hedef[:len(kok)] != kok:
+        return None
+    return hedef[len(kok):]
+
+
 def atolye_korunan_mu(yol: str, cwd: Path) -> bool:
     """Yol (cwd'ye göre çözülmüş) Atölye'nin korunan dosya/klasörlerinden birini mi gösteriyor?
     Çözülemeyen yol güvenli tarafta kalır (True)."""
     try:
-        p = os.path.expanduser(os.path.expandvars(_uri_coz(str(yol)).strip().strip("\"'")))
-        if not p:
-            return False
-        pp = Path(p)
-        if not pp.is_absolute():
-            pp = Path(cwd) / pp
-        hedef = _yol_parcalari(pp.resolve())
-        kok = _yol_parcalari(Path(cwd).resolve())
+        goreli = _atolye_goreli(yol, cwd)
     except (OSError, ValueError):
         return True
-    if hedef[:len(kok)] != kok:
+    if goreli is None:
         return False
-    goreli = hedef[len(kok):]
     if any(goreli[:len(d)] == list(d) for d in ATOLYE_KORUNAN_DIZINLER):
         return True
     return len(goreli) == 1 and goreli[0] in ATOLYE_KORUNAN_DOSYALAR
+
+
+# Atölye'nin kendi gradlew'u çalıştırdığı derleme betikleri/ayarları: yazma her zaman kullanıcıya sorulur,
+# içerikte komut çalıştırma deseni varsa reddedilir (tasarım §7.3).
+ATOLYE_BETIK_KOMUT_RX = re.compile(
+    r"\bExec\b|exec\s*\{|commandLine|ProcessBuilder|Runtime\.getRuntime|javaexec|providers\.exec", re.IGNORECASE)
+
+
+def atolye_betik_mi(yol: str, cwd: Path) -> bool:
+    """Yol bir Gradle derleme betiği/ayarı mı (*.gradle(.kts), settings.gradle*, gradle.properties,
+    local.properties, gradle/*.toml, buildSrc/**)? Çözülemeyen yol güvenli tarafta kalır (True)."""
+    try:
+        goreli = _atolye_goreli(yol, cwd)
+    except (OSError, ValueError):
+        return True
+    if not goreli:
+        return False
+    ad = goreli[-1]
+    return (ad.endswith(".gradle.kts") or ad.endswith(".gradle") or ad.startswith("settings.gradle")
+            or ad in ("gradle.properties", "local.properties")
+            or (goreli[0] == "gradle" and ad.endswith(".toml")) or goreli[0] == "buildsrc")
+
+
+def _metinde_desen(obj, rx, derinlik=0) -> bool:
+    """Girdideki herhangi bir metin değeri `rx` ile eşleşiyor mu?"""
+    if derinlik > _DERINLIK:
+        return True
+    if isinstance(obj, str):
+        return bool(rx.search(obj))
+    if isinstance(obj, dict):
+        return any(_metinde_desen(v, rx, derinlik + 1) for v in obj.values())
+    if isinstance(obj, (list, tuple)):
+        return any(_metinde_desen(v, rx, derinlik + 1) for v in obj)
+    return False
 
 
 # Varsayılan açık eklentilerin (GOOSE_EKLENTILERI_ACIK: developer, analyze) salt-okuma araçları.
@@ -1810,6 +1851,9 @@ class AjanYoneticisi:
     ATOLYE_IPTAL_TOLERANSI = 10.0   # session/cancel sonrası ajanın turu kapatması için beklenen süre (sn)
     ATOLYE_SHELL_NEDENI = "Atölye'de komut çalıştırılmaz; derlemeyi Atölye yapar"
     ATOLYE_KORUNAN_NEDENI = "Atölye'nin korunan dosyalarına yazma (.atolye, gradle/wrapper, gradlew)"
+    ATOLYE_BETIK_NEDENI = ("Atölye'de derleme betiğine komut eklenemez (Exec, commandLine, ProcessBuilder…); "
+                           "derlemeyi Atölye çalıştırır")
+    ATOLYE_BETIK_UYARISI = "Gradle derleme betiği değişikliği: Atölye derlerken bu betiği çalıştırır, inceleyin"
 
     def atolye_dinleyici(self, cb) -> None:
         """Atölye olaylarının ({"tip": "mesaj"|"arac"|"karar", "sid", ...}) gideceği callback'i ayarlar."""
@@ -1902,6 +1946,16 @@ class AjanYoneticisi:
             out["stopReason"] = (sonuc.get("r") or {}).get("stopReason") or "end_turn"
         return out
 
+    def atolye_turu_takili(self) -> bool:
+        """Meşguliyetin sebebi iptal edilmiş/kapatılmış ama ajanın henüz bitirmediği bir Atölye turu mu?
+        (Ajan yanıt vermezse yalnız ajanı yeniden başlatmak turu serbest bırakır.)"""
+        with self._kilit:
+            sid = self._atolye_tur
+            if sid is None:
+                return False
+            a = self._atolye.get(sid)
+            return a is None or bool(a["iptal"])
+
     def _atolye_gec_bitis(self, sid: str, nesil: int, bitti: threading.Event, sonuc: dict) -> None:
         while not bitti.wait(0.5):
             with self._kilit:
@@ -1985,12 +2039,16 @@ class AjanYoneticisi:
         bilinen_yazma = bool(adlar) and all(_atolye_yazma_araci_mi(x) for x in adlar)
         shell = (any("shell" in x for x in adlar_k) or any(k == "execute" or "shell" in k for k in turler)
                  or (not bilinen_yazma and _komut_anahtari_var(girdi_)))
-        korunan = yazma and any(
-            atolye_korunan_mu(y, cwd) for y in _yazma_hedefleri(arac.lower(), girdi_, cwd))
+        hedefler = _yazma_hedefleri(arac.lower(), girdi_, cwd) if yazma else []
+        korunan = yazma and any(atolye_korunan_mu(y, cwd) for y in hedefler)
+        # derleme betikleri: Atölye'nin gradlew'u çalıştırır -> komut deseni ret, kalan her yazma karta
+        betik = yazma and any(atolye_betik_mi(y, cwd) for y in hedefler)
+        betik_komut = betik and _metinde_desen(girdi_, ATOLYE_BETIK_KOMUT_RX)
         # otomatik kabul yalnız izin listesinde: yazma araçları ve bilinen salt-okuma araçları
         # (gerçek _meta adlarının hepsi listede olmalı); kalan her araç karta düşer
         izinli = bilinen_yazma or (bool(adlar) and all(_atolye_okuma_araci_mi(x) for x in adlar))
-        uyari = karar.uyari or ("Araç adı doğrulanamadı" if supheli else None)
+        uyari = karar.uyari or ("Araç adı doğrulanamadı" if supheli else None) \
+            or (self.ATOLYE_BETIK_UYARISI if betik else None)
         sonuc, neden = None, ""
         if karar.tur == "ret":
             sonuc, neden = "otomatik_ret", karar.neden
@@ -1998,7 +2056,9 @@ class AjanYoneticisi:
             sonuc, neden = "otomatik_ret", self.ATOLYE_SHELL_NEDENI
         elif korunan:
             sonuc, neden = "otomatik_ret", self.ATOLYE_KORUNAN_NEDENI
-        elif izinli and not uyari and not onay:
+        elif betik_komut:
+            sonuc, neden = "otomatik_ret", self.ATOLYE_BETIK_NEDENI
+        elif izinli and not uyari and not onay and not betik:
             sonuc = "otomatik_kabul"
         if sonuc:
             with self._kilit:   # iptal ile yarış: karar + yanıt aynı kilit altında

@@ -110,6 +110,16 @@ class AracDurumuTesti(unittest.TestCase):
         d = self._durum()
         self.assertTrue(d["hazir"], d["eksikler"])
 
+    def test_sablon_klasoru_yoksa_eksik(self):
+        yok = Path(tempfile.gettempdir()) / "hs_olmayan_sablon_klasoru"
+        with mock.patch.object(atolye, "SABLON_DIR", yok):
+            d = self._durum()
+            with mock.patch.dict(os.environ, {"ATOLYE_SAHTE_GRADLE": "1"}):
+                d2 = atolye.android_arac_durumu()
+        for x in (d, d2):
+            self.assertFalse(x["hazir"])
+            self.assertTrue(any("Atölye şablonu" in e and "sablonlar" in e for e in x["eksikler"]), x["eksikler"])
+
     def test_platform_36_sart(self):
         for p in ("android-35", "android-37"):
             d = self._durum(platform=p)
@@ -788,6 +798,184 @@ class AtolyeAkisTesti(unittest.TestCase):
         d = self.a.durum()
         self.assertTrue(all(set(s) <= {"ad", "durum", "sure", "baslik"} for s in d["asamalar"]), d["asamalar"])
         self.assertGreater(d["kalan_sn"], 0)
+
+    # ---- son inceleme düzeltmeleri ----
+    def sicak_onbellek(self, sicak=True):
+        guh = self.tmp / "guh"
+        if sicak:
+            h = guh / "wrapper" / "dists" / atolye.wrapper_dagitimi()[0] / "abc123"
+            (h / ("gradle-" + atolye.wrapper_dagitimi()[1])).mkdir(parents=True)
+            (h / (atolye.wrapper_dagitimi()[0] + ".zip.ok")).write_text("")
+        else:
+            guh.mkdir(exist_ok=True)
+        p = mock.patch.dict(os.environ, {"GRADLE_USER_HOME": str(guh)})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_altyapi_hatasi_duzeltici_calismaz(self):
+        self.sicak_onbellek()
+        self.gradlew("echo FAILURE: Build failed with an exception.",
+                     "echo Could not resolve com.android.tools.build:gradle:9.5.3.", "exit /b 1")
+        self.baslat([self.plan_cevabi(), [u("tamam")]])
+        self.calistir()
+        d = self.a.durum()
+        self.assertEqual(d["asama"], "hata", d)
+        self.assertEqual(len(self.istemler), 3)   # plan + 2 kod, düzeltici yok
+        self.assertIn("internet", d["hata"])
+        self.assertFalse(any(s["ad"].startswith("duzeltme") for s in d["asamalar"]))
+
+    def test_ag_imzalari_altyapi_sayilir(self):
+        for metin in ("java.net.UnknownHostException: services.gradle.org", "Could not GET 'https://x'",
+                      "PKIX path building failed", "Connection refused: connect", "Read timed out",
+                      'Exception in thread "main" java.net.ConnectException',
+                      "Could not resolve com.android.tools.build:gradle:9.5.3."):
+            self.assertTrue(atolye.altyapi_hatasi_mi(metin), metin)
+        for metin in ("e: MainActivity.kt:3:1 Unresolved reference: foo",
+                      "Could not resolve all files for configuration ':app:debugRuntimeClasspath'.\n"
+                      "   > Could not find com.olmayan:kutuphane:1.0."):
+            self.assertFalse(atolye.altyapi_hatasi_mi(metin), metin)
+
+    def test_zaman_asimi_duzeltici_calismaz(self):
+        self.sicak_onbellek()
+        self.a.DERLEME_ZAMAN_ASIMI = 1
+        self.gradlew("echo basla", "ping -n 20 -l 1313 127.0.0.1 >nul", "exit /b 0")
+        self.baslat([self.plan_cevabi(), [u("tamam")]])
+        self.calistir()
+        d = self.a.durum()
+        self.assertEqual(d["asama"], "hata", d)
+        self.assertEqual(len(self.istemler), 3)
+        self.assertIn("bitmedi", d["hata"])
+        self.assertTrue(self.bekle(lambda: ping_sayisi(1313) == 0, 10))
+
+    def test_soguk_onbellek_uzun_sure_ve_gunluk(self):
+        self.sicak_onbellek(False)
+        self.assertFalse(atolye.gradle_onbellek_hazir())
+        sureler = []
+        gercek = atolye.Derleme.calistir
+
+        def kayit(d, zaman_asimi=900):
+            sureler.append(zaman_asimi)
+            return gercek(d, zaman_asimi=zaman_asimi)
+        self.baslat([self.plan_cevabi(), [u("tamam")]])
+        with mock.patch.object(atolye.Derleme, "calistir", kayit):
+            self.calistir()
+        self.assertEqual(self.a.durum()["asama"], "bitti", self.a.durum())
+        self.assertEqual(sureler, [self.a.DERLEME_ZAMAN_ASIMI_SOGUK])
+        self.assertEqual(self.a.DERLEME_ZAMAN_ASIMI_SOGUK, 1800)
+        self.assertTrue(any(o["kaynak"] == "derleme" and "İlk derleme" in o["metin"] and "MB" in o["metin"]
+                            for o in self.bul("atolye_gunluk")))
+
+    def test_soguk_onbellek_eta_600(self):
+        self.a._son_derleme_sn = None
+        with self.a._kilit:
+            self.a._soguk = True
+            self.a._d["asama"] = "derleme"
+            self.a._asama_bas = time.time()
+            self.assertGreater(self.a._kalan(), 590)
+            self.a._soguk = False
+            self.assertLessEqual(self.a._kalan(), 120)
+
+    def test_gradle_onbellek_hazir(self):
+        self.sicak_onbellek(True)
+        self.assertTrue(atolye.gradle_onbellek_hazir())
+        self.assertEqual(atolye.wrapper_dagitimi(), ("gradle-9.6.0-bin", "9.6.0"))
+
+    def test_sicak_onbellekte_normal_sure(self):
+        self.sicak_onbellek(True)
+        self.baslat([self.plan_cevabi(), [u("tamam")]])
+        self.calistir()
+        self.assertFalse(any("İlk derleme" in o["metin"] for o in self.bul("atolye_gunluk")))
+
+    def test_plan_adi_uygulama_adi_olur(self):
+        self.baslat([self.plan_cevabi(dict(self.PLAN, ad="Sayaç & Co: Pro Max Ultra Uygulamasının Adı.")),
+                     [u("tamam")]])
+        ad, proje = self.calistir(tarif="basit bir sayaç uygulaması: artı ve eksi")
+        s = (proje / "app/src/main/res/values/strings.xml").read_text(encoding="utf-8")
+        self.assertIn('<string name="app_name">Sayaç &amp; Co: Pro Max Ultra Uygu</string>', s)
+        self.assertEqual(atolye._kisa_ad("Basit bir sayaç uygulaması: artı"), "Basit Bir Sayaç Uygulaması")
+
+    def test_uygulama_adi_ajan_degistirdiyse_korunur(self):
+        p = atolye.sablon_kopyala(atolye.projeler_dizini(self.tmp), "Z", "Eski Ad")
+        f = p / "app/src/main/res/values/strings.xml"
+        self.assertTrue(atolye.uygulama_adi_guncelle(p, "Eski Ad", "Yeni: Ad!"))
+        self.assertIn(">Yeni: Ad</string>", f.read_text(encoding="utf-8"))
+        f.write_text(f.read_text(encoding="utf-8").replace("Yeni: Ad", "Ajanin Adi"), encoding="utf-8")
+        self.assertFalse(atolye.uygulama_adi_guncelle(p, "Yeni: Ad", "Baska"))
+        self.assertIn(">Ajanin Adi</string>", f.read_text(encoding="utf-8"))
+        self.assertTrue(atolye.uygulama_adi_guncelle(p, "Ajanin Adi", "@ref"))
+        self.assertIn(">\\@ref</string>", f.read_text(encoding="utf-8"))
+
+    def test_son_derleme_suresi_uygulama_geneli(self):
+        self.sicak_onbellek(True)
+        self.baslat([self.plan_cevabi(), [u("tamam")]])
+        self.calistir()
+        dosya = self.tmp / "Projeler" / ".atolye_son_derleme.json"
+        sn = json.loads(dosya.read_text(encoding="utf-8"))["sn"]
+        self.assertIsInstance(sn, (int, float))
+        a2 = atolye.Atolye(self.y, lambda o: None)
+        p = atolye.sablon_kopyala(atolye.projeler_dizini(self.tmp), "Diger", "Diger")
+        with mock.patch.object(threading.Thread, "start"):
+            a2._basla(p, "x", "x", False, False)
+        self.assertEqual(a2._son_derleme_sn, sn)
+        self.assertNotIn(".atolye_son_derleme.json", [x["ad"] for x in self.a.projeler(self.tmp)])
+
+    def test_ajan_kapatilinca_anlasilir_hata(self):
+        def kapali(sid, metin, *a, **k):
+            raise KeyError(sid)
+        self.y.atolye_istem = kapali
+        self.baslat([self.plan_cevabi()])
+        self.calistir()
+        d = self.a.durum()
+        self.assertEqual(d["asama"], "hata")
+        self.assertTrue(d["hata"].startswith("Ajan kapatıldı"), d["hata"])
+        self.assertNotIn("Beklenmeyen", d["hata"])
+
+    def test_takili_atolye_turu_ipucu(self):
+        self.baslat([])
+        with mock.patch.object(self.y, "tur_suruyor", return_value=True), \
+                mock.patch.object(self.y, "atolye_turu_takili", return_value=True, create=True):
+            with self.assertRaisesRegex(RuntimeError, "yeniden başlatın"):
+                self.a.yeni(self.tmp, "sayaç", False)
+        self.assertFalse(self.a.calisiyor())
+
+    def test_sablon_hazirla(self):
+        self.sicak_onbellek(False)
+        self.a.hazirla(self.tmp)
+        self.assertTrue(self.a.hazirlik_suruyor())
+        with self.assertRaisesRegex(RuntimeError, "hazırlanıyor"):
+            self.a.hazirla(self.tmp)
+        self.assertTrue(self.bekle(lambda: not self.a.hazirlik_suruyor()))
+        son = [o for o in self.bul("atolye_hazirlik") if o["durum"] in ("bitti", "hata", "durdu")]
+        self.assertEqual([o["durum"] for o in son], ["bitti"], self.bul("atolye_hazirlik"))
+        self.assertTrue(self.bul("atolye_hazirlik")[0]["soguk"])
+        self.assertTrue(any("BUILD SUCCESSFUL" in (o.get("metin") or "") for o in self.bul("atolye_hazirlik")))
+        self.assertFalse((self.tmp / "Projeler" / ".hazirlik").exists())
+        self.assertEqual(self.a.projeler(self.tmp), [])
+        self.assertEqual(self.a.hazirlik_durumu()["son"]["durum"], "bitti")
+        self.assertEqual(self.istemler, [])
+
+    def test_sablon_hazirla_atolye_ile_cakismaz(self):
+        self.gradlew("ping -n 20 -l 1317 127.0.0.1 >nul", *BASARI)
+        self.a.hazirla(self.tmp)
+        self.baslat([self.plan_cevabi()])
+        with self.assertRaisesRegex(RuntimeError, "hazırlanıyor"):
+            self.a.yeni(self.tmp, "sayaç", False)
+        self.a.durdur()
+        self.assertTrue(self.bekle(lambda: not self.a.hazirlik_suruyor(), 20))
+        self.assertEqual(self.a.hazirlik_durumu()["son"]["durum"], "durdu")
+        self.assertFalse((self.tmp / "Projeler" / ".hazirlik").exists())
+        self.baslat([[{"iptal_bekle": True}]])
+        self.a.yeni(self.tmp, "sayaç", False)
+        with self.assertRaisesRegex(RuntimeError, "Atölye çalışıyor"):
+            self.a.hazirla(self.tmp)
+
+    def test_sablon_hazirla_altyapi_hatasi(self):
+        self.gradlew("echo java.net.UnknownHostException: services.gradle.org", "exit /b 1")
+        self.a.hazirla(self.tmp)
+        self.assertTrue(self.bekle(lambda: not self.a.hazirlik_suruyor()))
+        son = self.a.hazirlik_durumu()["son"]
+        self.assertEqual(son["durum"], "hata")
+        self.assertIn("internet", son["hata"])
 
     def test_durum_alanlari(self):
         d = self.a.durum()

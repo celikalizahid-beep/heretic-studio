@@ -160,7 +160,115 @@ def android_arac_durumu() -> dict:
     d["hazir"] = not eksik
     if not d["hazir"] and sahte_gradle():   # test kancası: gerçek SDK olmadan uçtan uca akış
         d.update(hazir=True, eksikler=[], sahte=True)
+    if not SABLON_DIR.is_dir():   # şablon olmadan proje yaratılamaz (sahte kancada da)
+        d["eksikler"].append("Atölye şablonu (sablonlar klasörü exe'nin yanında olmalı)")
+        d["hazir"] = False
     return d
+
+
+# ------------------------------------------------ Gradle önbelleği / altyapı hataları
+def wrapper_dagitimi():
+    """Şablonun gradle-wrapper.properties dosyasından (dağıtım adı, sürüm), ör. ("gradle-9.6.0-bin", "9.6.0")."""
+    try:
+        metin = (SABLON_DIR / "gradle" / "wrapper" / "gradle-wrapper.properties").read_text(
+            encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    m = re.search(r"^\s*distributionUrl\s*=\s*(\S+)", metin, re.MULTILINE)
+    if not m:
+        return None
+    ad = m.group(1).replace("\\", "").rsplit("/", 1)[-1]
+    if ad.endswith(".zip"):
+        ad = ad[:-4]
+    s = re.fullmatch(r"gradle-(.+)-(?:bin|all)", ad)
+    return (ad, s.group(1)) if s else None
+
+
+def gradle_kullanici_dizini() -> Path:
+    guh = os.environ.get("GRADLE_USER_HOME")
+    return Path(guh) if guh else Path.home() / ".gradle"
+
+
+def gradle_onbellek_hazir() -> bool:
+    """Şablonun Gradle dağıtımı %GRADLE_USER_HOME% (ya da ~/.gradle) altında açılmış mı (sıcak önbellek)?"""
+    w = wrapper_dagitimi()
+    if not w:
+        return False
+    kok = gradle_kullanici_dizini() / "wrapper" / "dists" / w[0]
+    try:
+        for h in kok.iterdir():
+            if (h / f"gradle-{w[1]}").is_dir() and (h / f"{w[0]}.zip.ok").is_file():
+                return True
+    except OSError:
+        pass
+    return False
+
+
+_AG_DESEN = re.compile(
+    r"Could not GET|Could not HEAD|Could not download|Could not get resource|UnknownHostException|"
+    r"No such host is known|Connection refused|Connection reset|Connection timed out|connect timed out|"
+    r"Read timed out|PKIX path building failed|SSLHandshakeException|Network is unreachable|"
+    r"Exception in thread \"main\" java\.net", re.IGNORECASE)
+
+
+def altyapi_hatasi_mi(cikti: str) -> bool:
+    """Derleme hatası kod yerine ağ/depo/wrapper kaynaklı mı? (düzeltici ajan bunu çözemez)"""
+    c = cikti or ""
+    if _AG_DESEN.search(c):
+        return True
+    # "Could not resolve" + "Could not find x" = olmayan kütüphane (kod hatası, düzeltilebilir)
+    if re.search(r"Could not resolve", c, re.IGNORECASE) and not re.search(r"Could not find ", c):
+        return True
+    # wrapper dağıtımı indirilirken (Gradle hiç başlamadan) biten derleme
+    return "services.gradle.org" in c and "> Task" not in c and "BUILD " not in c
+
+
+ALTYAPI_MESAJI = ("Derleme ağ/depo erişimi yüzünden başarısız oldu (kod hatası değil). İlk derleme Gradle'ı ve "
+                  "Android kütüphanelerini indirir; bunun için internet bağlantısı gerekir. Bağlantıyı (ve varsa "
+                  "vekil sunucu/güvenlik duvarını) denetleyip tekrar deneyin.")
+SOGUK_MESAJI = ("İlk derleme: Gradle dağıtımı ve Android kütüphaneleri indiriliyor (~140 MB+, internet gerekir). "
+                "Bu birkaç dakika sürebilir; süre sınırı 30 dakika.")
+
+
+def zaman_asimi_mesaji(sn: float) -> str:
+    return (f"Derleme {max(1, round(sn / 60))} dakikada bitmedi. İlk derleme Gradle'ı ve kütüphaneleri indirdiği "
+            f"için uzun sürebilir; internet bağlantınızı denetleyip tekrar deneyin ya da önce Araçlar satırındaki "
+            f"\"Şablonu hazırla\" ile önbelleği hazırlayın.")
+
+
+_SON_NOKTALAMA = " .,:;!?-–—…·"
+
+
+def _uygulama_adi_temiz(ad, sinir: int = 30) -> str:
+    """Boşlukları sadeleştirir, `sinir` karaktere keser, sondaki noktalamayı atar."""
+    return " ".join(str(ad or "").split())[:sinir].strip().rstrip(_SON_NOKTALAMA).strip()
+
+
+def _xml_ad(ad: str) -> str:
+    """strings.xml için kaçış (Android: ' ve baştaki @ / ? ters bölüyle)."""
+    g = escape(ad, {'"': "&quot;", "'": "\\'"}).replace("\n", " ")
+    return "\\" + g if g[:1] in ("@", "?") else g
+
+
+_APP_NAME_RX = re.compile(r'(<string\s+name="app_name"\s*>)(.*?)(</string>)', re.DOTALL)
+
+
+def uygulama_adi_guncelle(proje: Path, eski: str, yeni: str) -> bool:
+    """strings.xml app_name hâlâ `eski` ise `yeni` (temizlenmiş, ≤30 karakter) yapar; değiştiyse True."""
+    yeni = _uygulama_adi_temiz(yeni)
+    f = Path(proje) / "app" / "src" / "main" / "res" / "values" / "strings.xml"
+    try:
+        metin = f.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    m = _APP_NAME_RX.search(metin)
+    if not yeni or not m or m.group(2) != _xml_ad(eski) or m.group(2) == _xml_ad(yeni):
+        return False
+    try:
+        f.write_bytes((metin[:m.start(2)] + _xml_ad(yeni) + metin[m.end(2):]).encode("utf-8"))
+    except OSError:
+        return False
+    return True
 
 
 def _utf16(c):
@@ -189,7 +297,7 @@ def sablon_kopyala(projeler_dizini: Path, ad: str, uygulama_adi: str) -> Path:
         son += "app"
     paket = "com.heretic." + son
     yol = paket.replace(".", "/")
-    gorunen = escape(uygulama_adi or ad, {'"': "&quot;", "'": "\\'"}).replace("\n", " ")
+    gorunen = _xml_ad(uygulama_adi or ad)
     yer = {"__PAKET__": paket, "__UYGULAMA_ADI__": gorunen}
 
     hedef = None
@@ -527,7 +635,7 @@ def _hata_yolu(ham: str) -> str:
 
 def _kisa_ad(tarif: str) -> str:
     kelimeler = (tarif or "").split()[:4]
-    return " ".join(k[:1].upper() + k[1:] for k in kelimeler)[:40].strip() or "Uygulama"
+    return _uygulama_adi_temiz(" ".join(k[:1].upper() + k[1:] for k in kelimeler), 40) or "Uygulama"
 
 
 def _yaz_atomik(yol: Path, veri: dict) -> None:
@@ -541,6 +649,21 @@ def _yaz_atomik(yol: Path, veri: dict) -> None:
         except PermissionError:   # Windows: okuyucu dosyayı açık tutuyor olabilir
             time.sleep(0.05)
     os.replace(tmp, yol)
+
+
+def _klasor_sil(yol: Path) -> None:
+    """Klasörü siler; Windows'ta kısa süre kilitli kalan dosyalar için birkaç kez dener (hata yükseltmez)."""
+    for _ in range(10):
+        if not yol.exists():
+            return
+        shutil.rmtree(yol, ignore_errors=True)
+        if not yol.exists():
+            return
+        time.sleep(0.3)
+
+
+ATOLYE_TAKILI_TUR_MESAJI = ("Önceki (iptal edilen) Atölye turu ajanda hâlâ kapanmadı. Biraz bekleyin; sürerse "
+                            "Ajan sekmesinde Motoru kapatıp Ajanı yeniden başlatın.")
 
 
 def _json_oku(yol: Path):
@@ -576,7 +699,11 @@ class Atolye:
     ISTEM_SINIRI = 12000
     AJAN_ZAMAN_ASIMI = 1800
     DERLEME_ZAMAN_ASIMI = 900
+    DERLEME_ZAMAN_ASIMI_SOGUK = 1800   # Gradle önbelleği soğukken (ilk indirme)
     VARSAYILAN_DERLEME_SN = 120
+    SOGUK_DERLEME_SN = 600
+    HAZIRLIK_KLASORU = ".hazirlik"     # <klasör>/Projeler altında; projeler() noktalı adları listelemez
+    SON_DERLEME_DOSYASI = ".atolye_son_derleme.json"   # <klasör>/Projeler altında, uygulama geneli
     VARSAYILAN_AJAN_SN = 60
     GUNLUK_ARALIK = 0.1           # günlük olayları en çok 10/sn
     GUNLUK_DOSYA_SINIRI = 1_000_000
@@ -601,6 +728,12 @@ class Atolye:
         self._bitis = None
         self._asama_bas = time.time()
         self._bas = {}                # aşama adı -> başlangıç zamanı
+        self._soguk = False           # Gradle önbelleği soğuk mu (ETA ve süre sınırı)
+        self._kopya_adi = None        # yeni projede kopyalama anında strings.xml'e yazılan ad
+        self._hazirlik = False        # şablon hazırlığı (önbellek ısıtma) sürüyor mu
+        self._hazirlik_dur = threading.Event()
+        self._hazirlik_derleme = None
+        self._hazirlik_son = None
         try:
             ajan.atolye_dinleyici(self._ajan_olayi)
         except AttributeError:
@@ -627,7 +760,7 @@ class Atolye:
 
     def _kalan(self) -> int:
         ort = (sum(self._ajan_sureler) / len(self._ajan_sureler)) if self._ajan_sureler else self.VARSAYILAN_AJAN_SN
-        derl = self._son_derleme_sn or self.VARSAYILAN_DERLEME_SN
+        derl = self.SOGUK_DERLEME_SN if self._soguk else (self._son_derleme_sn or self.VARSAYILAN_DERLEME_SN)
         gecen = time.time() - self._asama_bas
         a = self._d["asama"]
         if a == "plan":
@@ -746,33 +879,50 @@ class Atolye:
         self._yayinla(dict(olay, type="atolye_arac"))
 
     # ---- genel API ----
-    def _basla(self, proje_yolu: Path, tarif: str, metin: str, onay_modu: bool, yeni: bool) -> None:
+    def _basla(self, proje_yolu: Path, tarif: str, metin: str, onay_modu: bool, yeni: bool,
+               kopya_adi: "str | None" = None) -> None:
+        soguk = not gradle_onbellek_hazir()
         with self._kilit:
             dur = self._dur   # _rezerve'de yaratıldı: arada gelen durdur() kaybolmaz
             self._derleme = None
             self._sidler = set()
             self._ajan_sureler = []
             self._bas = {}
+            self._soguk = soguk
+            self._kopya_adi = kopya_adi
             self._proje_yolu = proje_yolu
             self._d = self._bos_durum(proje_yolu.name)
             self._d["tarif"] = tarif
             self._baslangic, self._bitis = time.time(), None
             eski = _json_oku(proje_yolu / ".atolye" / "durum.json") or {}
+            genel = _json_oku(proje_yolu.parent / self.SON_DERLEME_DOSYASI) or {}
             if isinstance(eski.get("son_derleme_sn"), (int, float)):
                 self._son_derleme_sn = eski["son_derleme_sn"]
+            elif isinstance(genel.get("sn"), (int, float)):   # yeni proje: uygulama genelindeki son süre
+                self._son_derleme_sn = genel["sn"]
         threading.Thread(target=self._akis, args=(dur, proje_yolu, tarif, metin, onay_modu, yeni),
                          daemon=True, name="atolye").start()
+
+    def _tur_mesgul_mesaji(self, varsayilan: str) -> str:
+        """Ajan meşgulse: sebep geç kapanan/iptal edilmiş bir Atölye turuysa yeniden başlatma ipucu."""
+        try:
+            takili = bool(self.ajan.atolye_turu_takili())
+        except Exception:  # noqa: BLE001
+            takili = False
+        return ATOLYE_TAKILI_TUR_MESAJI if takili else varsayilan
 
     def _rezerve(self) -> None:
         with self._kilit:
             if self._calisiyor:
                 raise RuntimeError("Atölye çalışıyor")
+            if self._hazirlik:
+                raise RuntimeError("Şablon hazırlanıyor; bitmesini bekleyin ya da durdurun")
             try:
                 sohbet = bool(self.ajan.tur_suruyor())
             except Exception:  # noqa: BLE001
                 sohbet = False
             if sohbet:
-                raise RuntimeError("Ajan turu sürüyor; bitmesini bekleyin")
+                raise RuntimeError(self._tur_mesgul_mesaji("Ajan turu sürüyor; bitmesini bekleyin"))
             self._calisiyor = True
             self._dur = threading.Event()
 
@@ -789,7 +939,7 @@ class Atolye:
             _arac_denetle()
             uyg = _kisa_ad(tarif)
             proje = sablon_kopyala(projeler_dizini(Path(klasor)), guvenli_ad(uyg), uyg)
-            self._basla(proje, tarif, tarif, onay_modu, True)
+            self._basla(proje, tarif, tarif, onay_modu, True, kopya_adi=uyg)
         except BaseException:
             with self._kilit:
                 self._calisiyor = False
@@ -797,7 +947,7 @@ class Atolye:
         return proje.name
 
     def _proje_bul(self, klasor: Path, proje: str) -> Path:
-        if not proje or not isinstance(proje, str) or proje in (".", "..") or Path(proje).name != proje \
+        if not proje or not isinstance(proje, str) or proje.startswith(".") or Path(proje).name != proje \
                 or "/" in proje or "\\" in proje or ":" in proje:
             raise ValueError("Geçersiz proje adı")
         yol = Path(klasor) / "Projeler" / proje
@@ -824,18 +974,115 @@ class Atolye:
             raise
 
     def durdur(self) -> None:
+        """Atölye koşusunu ve/veya şablon hazırlığını durdurur; boştayken zararsız."""
+        d = hd = None
         with self._kilit:
-            if not self._calisiyor:
-                return
-            self._dur.set()
-            d = self._derleme
-        if d is not None:
-            d.durdur()
+            if self._hazirlik:
+                self._hazirlik_dur.set()
+                hd = self._hazirlik_derleme
+            if self._calisiyor:
+                self._dur.set()
+                d = self._derleme
+        for x in (d, hd):
+            if x is not None:
+                x.durdur()
+
+    # ---- şablon hazırlığı (tasarım §7.6): Gradle önbelleğini ısıtır ----
+    def hazirlik_suruyor(self) -> bool:
+        with self._kilit:
+            return self._hazirlik
+
+    def hazirlik_durumu(self) -> dict:
+        with self._kilit:
+            return {"suruyor": self._hazirlik, "son": dict(self._hazirlik_son) if self._hazirlik_son else None}
+
+    def hazirla(self, klasor: Path) -> None:
+        """Şablonu <klasör>/Projeler/.hazirlik altına kopyalayıp bir kez derler (arka planda), sonra siler.
+        Atölye koşusuyla aynı anda çalışmaz. Hatalar: RuntimeError (Atölye/hazırlık sürüyor), AtolyeAracEksik."""
+        with self._kilit:
+            if self._calisiyor:
+                raise RuntimeError("Atölye çalışıyor")
+            if self._hazirlik:
+                raise RuntimeError("Şablon zaten hazırlanıyor")
+            arac = _arac_denetle()
+            self._hazirlik = True
+            self._hazirlik_dur = threading.Event()
+            self._hazirlik_derleme = None
+            dur = self._hazirlik_dur
+        try:
+            threading.Thread(target=self._hazirlik_akis, args=(Path(klasor), arac, dur),
+                             daemon=True, name="atolye-hazirlik").start()
+        except BaseException:
+            with self._kilit:
+                self._hazirlik = False
+            raise
+
+    def _hazirlik_akis(self, klasor: Path, arac: dict, dur: threading.Event) -> None:
+        bas = time.time()
+        durum, hata = "hata", None
+        tampon, bitti = _Tampon("\n"), threading.Event()
+        kok = None
+
+        def bosalt():
+            while True:
+                son = bitti.wait(0.25)
+                metin = tampon.bosalt()
+                if metin:
+                    self._yayinla({"type": "atolye_hazirlik", "durum": "suruyor", "metin": _temiz(metin)})
+                if son:
+                    return
+        t = threading.Thread(target=bosalt, daemon=True)
+        try:
+            soguk = not gradle_onbellek_hazir()
+            self._yayinla({"type": "atolye_hazirlik", "durum": "basladi", "soguk": soguk})
+            t.start()
+            try:
+                kok = projeler_dizini(klasor) / self.HAZIRLIK_KLASORU
+                _klasor_sil(kok)
+                if soguk:
+                    tampon.ekle(SOGUK_MESAJI)
+                proje = sablon_kopyala(kok, "Hazirlik", "Hazirlik")
+                d = Derleme(proje, arac, tampon.ekle)
+                with self._kilit:
+                    if dur.is_set():
+                        raise _Durdu()
+                    self._hazirlik_derleme = d
+                r = d.calistir(zaman_asimi=self.DERLEME_ZAMAN_ASIMI_SOGUK)
+                if dur.is_set() or r["iptal"]:
+                    durum, hata = "durdu", "Durduruldu"
+                elif r["ok"]:
+                    durum = "bitti"
+                elif r["zaman_asimi"]:
+                    hata = zaman_asimi_mesaji(self.DERLEME_ZAMAN_ASIMI_SOGUK)
+                elif altyapi_hatasi_mi(r["cikti_son"]):
+                    hata = ALTYAPI_MESAJI
+                else:
+                    hata = "Şablon derlenemedi:\n" + (hata_ozeti(r["cikti_son"]) or r["cikti_son"][-2000:])
+            except _Durdu:
+                durum, hata = "durdu", "Durduruldu"
+            except OSError as e:
+                hata = f"Şablon kopyalanamadı ya da derleme klasörü hazırlanamadı: {e}"
+            except Exception as e:  # noqa: BLE001
+                hata = f"Beklenmeyen hata: {e}"
+        finally:
+            try:
+                if kok is not None:
+                    _klasor_sil(kok)
+            finally:
+                bitti.set()
+                if t.is_alive():
+                    t.join(5)
+                son = {"durum": durum, "hata": hata, "sure": round(time.time() - bas, 1), "zaman": time.time()}
+                with self._kilit:
+                    self._hazirlik = False
+                    self._hazirlik_derleme = None
+                    self._hazirlik_son = son
+                self._yayinla(dict(son, type="atolye_hazirlik"))
 
     def projeler(self, klasor: Path) -> list:
         kok = Path(klasor) / "Projeler"
         try:
-            klasorler = [p for p in kok.iterdir() if p.is_dir()]
+            klasorler = [p for p in kok.iterdir() if p.is_dir() and not p.name.startswith(".")]
         except OSError:
             return []
         liste = []
@@ -978,9 +1225,12 @@ class Atolye:
                 self._dur_kontrol(dur)
                 try:
                     r = self.ajan.atolye_istem(sid, ist, zaman_asimi=self.AJAN_ZAMAN_ASIMI, durdur=dur)
+                except KeyError:   # AJAN.kapat()/yeniden başlatma Atölye oturumunu sildi
+                    raise _Hata("Ajan kapatıldı; Atölye durdu. Ajanı yeniden başlatıp tekrar deneyin.")
                 except RuntimeError as e:
                     if "tur sürüyor" in str(e):
-                        raise _Hata("Ajan sekmesinde bir tur sürüyor; bitince tekrar deneyin.")
+                        raise _Hata(self._tur_mesgul_mesaji(
+                            "Ajan sekmesinde bir tur sürüyor; bitince tekrar deneyin."))
                     raise _Hata("Ajan hatası: " + str(e))
                 except UnicodeError as e:
                     raise _Hata("Ajan hatası: " + str(e))
@@ -1093,6 +1343,10 @@ class Atolye:
         self._ajan_sureler.append(self._asama_bitir(giris, "bitti"))
         n = len(plan["adimlar"])
         with self._kilit:
+            kopya_adi = self._kopya_adi
+        if yeni and kopya_adi and plan.get("ad") and uygulama_adi_guncelle(proje, kopya_adi, plan["ad"]):
+            plan["ad"] = _uygulama_adi_temiz(plan["ad"])   # telefonda görünen ad = planın adı
+        with self._kilit:
             self._d["adim_sayisi"] = n
             self._d["uygulama"] = plan.get("ad") or self._d["uygulama"] or _kisa_ad(tarif)
         for i, a in enumerate(plan["adimlar"], 1):
@@ -1121,17 +1375,30 @@ class Atolye:
         for deneme in range(1, self.DENEME_SINIRI + 1):
             giris = self._asama_basla("derleme", f"derleme:{deneme}", deneme=deneme)
             self._yuzde(60 + 30 * (deneme - 1) / self.DENEME_SINIRI)
+            soguk = not gradle_onbellek_hazir()
+            zaman = self.DERLEME_ZAMAN_ASIMI_SOGUK if soguk else self.DERLEME_ZAMAN_ASIMI
+            with self._kilit:
+                self._soguk = soguk
+            if soguk:
+                self._gunluk("derleme", SOGUK_MESAJI)
             d = Derleme(proje, arac, lambda s: self._gunluk("derleme", s))
             with self._kilit:
                 self._dur_kontrol(dur)
                 self._derleme = d
-            r = d.calistir(zaman_asimi=self.DERLEME_ZAMAN_ASIMI)
+            r = d.calistir(zaman_asimi=zaman)
             with self._kilit:
                 self._derleme = None
             self._dur_kontrol(dur)
             if r["ok"] and r["apk"]:
+                if not soguk:   # ilk (indirmeli) derlemenin süresi tahmini bozmasın
+                    with self._kilit:
+                        self._son_derleme_sn = r["sure"]
+                    try:
+                        _yaz_atomik(proje.parent / self.SON_DERLEME_DOSYASI, {"sn": r["sure"]})
+                    except Exception:  # noqa: BLE001
+                        pass
                 with self._kilit:
-                    self._son_derleme_sn = r["sure"]
+                    self._soguk = False
                 self._asama_bitir(giris, "bitti")
                 self._yuzde(90)
                 sonuc["ok"], sonuc["apk"] = True, r["apk"]
@@ -1142,9 +1409,13 @@ class Atolye:
                 return
             self._asama_bitir(giris, "hata")
             hata = hata_ozeti(r["cikti_son"])
+            # altyapı hataları (süre aşımı, ağ/depo/wrapper) düzeltici ajana gönderilmez
             if r["zaman_asimi"]:
-                hata = f"Derleme zaman aşımına uğradı ({self.DERLEME_ZAMAN_ASIMI} sn).\n" + hata
-            elif r["ok"]:
+                raise _Hata(zaman_asimi_mesaji(zaman))
+            if not r["ok"] and altyapi_hatasi_mi(r["cikti_son"]):
+                ayrinti = hata or (r["cikti_son"] or "")[-1500:]
+                raise _Hata(ALTYAPI_MESAJI + ("\n\n" + ayrinti[:1500] if ayrinti.strip() else ""))
+            if r["ok"]:
                 hata = "Derleme başarılı ama APK bulunamadı (app/build/outputs/apk/debug)."
             if not hata.strip():
                 hata = (r["cikti_son"] or "Derleme başarısız (çıktı yok)")[-4000:]

@@ -339,6 +339,7 @@ pre.log.atolye-log{height:300px;margin-top:4px}
       <div class="row" style="margin-bottom:4px"><h1>Atölye</h1><span class="spacer"></span><button class="btn sm" id="btnAtolyeYenile">↻ Yenile</button></div>
       <p class="sub">Uygulamanızı anlatın; yerel ajan Kotlin kodunu yazar, Gradle ile derler ve telefona yüklenebilir bir Android APK'sı (debug) hazırlar.</p>
       <div class="card atolye-arac" id="atolyeArac"><div class="mini">Android araçları denetleniyor…</div></div>
+      <div class="card" id="atolyeIzinUst" hidden style="margin-bottom:14px;border-color:var(--accent)"></div>
       <div class="atolye-wrap">
         <div class="card atolye-side">
           <button class="btn pri" id="btnAtolyeYeniProje">+ Yeni proje</button>
@@ -779,7 +780,7 @@ function connect(){
       case "motor_durum": case "motor_indirme": case "ajan_durum": case "ajan_mesaj": case "ajan_arac":
       case "ajan_izin": case "ajan_karar": case "ajan_tur_bitti": case "ajan_kullanim": case "ajan_sohbetler": ajanOlay(ev); break;
       case "atolye_durum": case "atolye_asama": case "atolye_gunluk": case "atolye_arac": case "atolye_sonuc":
-      case "atolye_baslatma": atolyeOlay(ev); break;
+      case "atolye_baslatma": case "atolye_hazirlik": atolyeOlay(ev); break;
     }
   };
   es.onerror = () => { es.close(); setTimeout(connect, 2000); };
@@ -1240,6 +1241,9 @@ function ajanOlay(ev){
         if (S.view !== "atolye" || document.hidden){
           notifyAsk({kind:"ajan", message:"Atölye izin istiyor: " + (ev.arac || "") + " " + ajKisalt(ajOzet(ev.girdi) || ev.baslik, 80)});
           if (S.view !== "atolye") toast("Atölye bir izin bekliyor (Onay modu).");
+        } else {
+          const cal = atolyeCalisiyor() ? S.atolye.canli.proje : null;
+          if (cal && atolyeGorunen().ad !== cal) toast("Atölye bir izin bekliyor · çalışan proje: " + (S.atolye.canli.uygulama || cal));
         }
       } else if (S.view !== "ajan" || document.hidden){
         notifyAsk({kind:"ajan", message:"Ajan izin istiyor: " + (ev.arac || "") + " " + ajKisalt(ajOzet(ev.girdi) || ev.baslik, 80)});
@@ -1578,7 +1582,8 @@ const ATOLYE_DURUM = {bekliyor:["·","bekliyor"], suruyor:["⏳","sürüyor"], b
 S.atolye = { canli:null, alindi:0, baslatiliyor:false, beklenen:null, secili:null, yuklenen:null, projeler:[],
              gunluk:{}, gunlukKaynak:{}, gunlukSurum:{}, gunlukAd:null, gunlukCizili:null, asamaBas:{}, sonAsamaAd:null,
              sonArac:null, sonucBekle:null, baslatmaHata:null, arac:null, aracYukleniyor:false, aracZaman:0, sonOlay:0,
-             durduruluyor:false, yukleniyor:false, gonderiliyor:false, onay:false };
+             durduruluyor:false, yukleniyor:false, gonderiliyor:false, onay:false,
+             hazirlik:{suruyor:false, son:null, satir:"", soguk:false} };   // şablon hazırlığı (Gradle önbelleği)
 
 function atolyeCalisiyor(d){ d = d === undefined ? S.atolye.canli : d; return !!(d && ATOLYE_CALISAN.includes(d.asama)); }
 function atolyeMesgul(){ return atolyeCalisiyor() || S.atolye.baslatiliyor; }
@@ -1699,6 +1704,21 @@ function atolyeOlay(ev){
       } else if (ev.tip === "karar" && T.sonArac && T.sonArac.id === ev.id){ T.sonArac.karar = ev.karar; T.sonArac.neden = ev.neden || ""; }
       break;
     case "atolye_sonuc": atolyeSonuc(ev); break;
+    case "atolye_hazirlik": {
+      const h = T.hazirlik;
+      if (ev.durum === "basladi"){ h.suruyor = true; h.soguk = !!ev.soguk; h.satir = ""; }
+      else if (ev.durum === "suruyor"){
+        h.suruyor = true;
+        const s = String(ev.metin ?? "").split("\n").filter(x => x.trim());
+        if (s.length) h.satir = s[s.length - 1];
+      } else {
+        h.suruyor = false; h.satir = ""; h.son = {durum:ev.durum, hata:ev.hata || null, sure:ev.sure};
+        if (ev.durum === "bitti") toast("Şablon hazır: Gradle ve kütüphaneler indirildi, ilk derleme artık hızlı.", "ok");
+        else if (ev.durum === "durdu") toast("Şablon hazırlığı durduruldu.");
+        else toast("Şablon hazırlanamadı: " + ajKisalt(String(ev.hata || "hata"), 200), "bad");
+        atolyeAracYukle(true);   // gradle_hazir değişmiş olabilir
+      }
+      break; }
   }
   atolyeCiz();
 }
@@ -1723,7 +1743,10 @@ async function atolyeAracYukle(zorla){
   T.aracYukleniyor = true; atolyeCiz();
   try {
     const r = await api("/api/atolye/arac-durumu");
-    if (r._status === 200){ T.arac = r; T.aracZaman = Date.now(); } else toast(r.hata || "Araç durumu alınamadı", "bad");
+    if (r._status === 200){
+      T.arac = r; T.aracZaman = Date.now();
+      if (r.hazirlik){ T.hazirlik.son = r.hazirlik.son || T.hazirlik.son; T.hazirlik.suruyor = !!r.hazirlik.suruyor; }
+    } else toast(r.hata || "Araç durumu alınamadı", "bad");
   } catch (e){ toast("Araç durumu alınamadı.", "bad"); }
   finally { T.aracYukleniyor = false; atolyeCiz(); }
 }
@@ -1746,7 +1769,7 @@ function atolyeCizHemen(){
   const T = S.atolye, g = atolyeGorunen(), d = g.d, calisan = g.canli && atolyeCalisiyor(), mesgul = atolyeMesgul();
   atolyeAracCiz(); atolyeProjeCiz();
   $("#atolyeTarifKart").hidden = !(g.ad == null && !mesgul);
-  $("#btnAtolyeOlustur").disabled = mesgul || T.gonderiliyor || !!(T.arac && !T.arac.hazir);
+  $("#btnAtolyeOlustur").disabled = mesgul || T.gonderiliyor || T.hazirlik.suruyor || !!(T.arac && !T.arac.hazir);
   $("#btnAtolyeOlustur").textContent = T.gonderiliyor ? "Gönderiliyor…" : "Oluştur";
   $("#atolyeOnay").checked = $("#atolyeOnay2").checked = T.onay;
 
@@ -1777,20 +1800,21 @@ function atolyeCizHemen(){
       const dd = AJ_ARAC_DURUM[a.durum] || [a.durum || "", ""], kd = ajanKaradi(a);
       sa.textContent = "🛠 " + (a.arac || "araç") + " · " + ajKisalt(ajOzet(a.girdi) || a.baslik, 160) + " · " + dd[0] + (kd ? " · " + kd[0] : "");
     }
-    atolyeIzinCiz();
     atolyeAsamaCiz(g);
     const kutu = $("#atolyeGunlukKutu");
     kutu.hidden = !g.canli || (!calisan && !Object.keys(T.gunluk).length);   // günlük yalnız bu oturumda tutulur
     if (g.canli) atolyeGunlukCiz(g);
   }
+  atolyeIzinCiz(isGoster && calisan);   // çalışan proje ekranda değilse kartlar sekmenin üstünde
   atolyeSonucCiz(g);
   $("#atolyeIstekKart").hidden = !(g.ad && !mesgul && (d || (T.yuklenen && T.yuklenen.ad === g.ad)));
-  $("#btnAtolyeIstek").disabled = T.gonderiliyor || !!(T.arac && !T.arac.hazir);
+  $("#btnAtolyeIstek").disabled = T.gonderiliyor || T.hazirlik.suruyor || !!(T.arac && !T.arac.hazir);
 }
 function atolyeSatir(d, calisan){
   const y = Math.floor(d.yuzde || 0);
   if (!calisan) return `%${y} · ${atolyeAsamaTr(d.asama)[0]}` + (d.gecen_sn ? ` · toplam ${fmtSaat(d.gecen_sn)}` : "");
   const k = Math.max(0, (d.kalan_sn || 0) - (Date.now() - S.atolye.alindi) / 1000);
+  if (k < 1) return `%${y} · tahmin aşıldı, biraz daha sürebilir`;   // tahmini süre doldu: "~1 dk"da takılı kalmasın
   const bitis = new Date(Date.now() + k * 1000).toLocaleTimeString("tr-TR", {hour:"2-digit", minute:"2-digit"});
   return `%${y} · kalan ~${Math.max(1, Math.ceil(k / 60))} dk · bitiş ≈ ${bitis}`;
 }
@@ -1807,7 +1831,7 @@ function atolyeBaslatmaHtml(){
 }
 function atolyeAracCiz(){
   const T = S.atolye, a = T.arac, el = $("#atolyeArac");
-  atolyeKoy(el, JSON.stringify([a, T.aracYukleniyor]), el => {
+  atolyeKoy(el, JSON.stringify([a, T.aracYukleniyor, T.hazirlik, atolyeMesgul()]), el => {
     const satir = ajEl("div", "row");
     satir.appendChild(ajEl("b", "", "Android araçları:"));
     if (!a) satir.appendChild(ajEl("span", "mini", T.aracYukleniyor ? "denetleniyor…" : "bilinmiyor"));
@@ -1835,7 +1859,39 @@ function atolyeAracCiz(){
       r2.appendChild(kb);
       el.appendChild(r2);
     }
+    if (a && a.hazir) el.appendChild(atolyeHazirlikSatiri(a));
   });
+}
+function atolyeHazirlikSatiri(a){   // tasarım §7.6: "Şablonu hazırla" (Gradle önbelleğini ısıtır)
+  const T = S.atolye, h = T.hazirlik, r = ajEl("div", "row");
+  r.appendChild(ajEl("b", "", "Gradle:"));
+  if (h.suruyor){
+    r.appendChild(ajEl("span", "chip acc", "⏳ şablon hazırlanıyor"));
+    const s = ajEl("span", "mini", h.satir || (h.soguk ? "Gradle ve kütüphaneler indiriliyor…" : "Derleniyor…"));
+    s.style.cssText = "min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"; r.appendChild(s);
+    const db = ajEl("button", "btn sm bad", "⏹ Durdur"); db.onclick = () => api("/api/atolye/durdur", {}); r.appendChild(db);
+    return r;
+  }
+  const hazir = !!a.gradle_hazir;
+  r.appendChild(ajEl("span", "chip " + (hazir ? "ok" : "warn"), hazir ? "✓ önbellek hazır" : "önbellek boş (ilk derleme yavaş olur)"));
+  const son = h.son;
+  if (son && son.durum === "hata"){ const e = ajEl("span", "mini", "Son hazırlık: " + ajKisalt(String(son.hata || "hata"), 160)); e.style.color = "var(--bad)"; e.title = son.hata || ""; r.appendChild(e); }
+  else if (son && son.durum === "bitti") r.appendChild(ajEl("span", "mini", "Şablon hazırlandı (" + fmtSaat(son.sure) + ")."));
+  else if (!hazir) r.appendChild(ajEl("span", "mini", "İlk derleme için Gradle ve kütüphaneleri indirir, ~5 dk (internet gerekir)."));
+  r.appendChild(ajEl("span", "spacer"));
+  const b = ajEl("button", "btn sm" + (hazir ? "" : " pri"), "Şablonu hazırla");
+  b.title = "İlk derleme için Gradle ve kütüphaneleri indirir, ~5 dk. Geçici bir kopya derlenip silinir; projelerinize dokunmaz.";
+  b.disabled = atolyeMesgul(); b.onclick = atolyeHazirla;
+  r.appendChild(b);
+  return r;
+}
+async function atolyeHazirla(){
+  const T = S.atolye;
+  if (atolyeMesgul() || T.hazirlik.suruyor) return;
+  const r = await api("/api/atolye/sablon-hazirla", {});
+  if (r._status !== 200){ atolyeHataGoster(r); atolyeCiz(); return; }
+  if (!T.hazirlik.suruyor){ T.hazirlik.suruyor = true; T.hazirlik.satir = ""; }   // ilk atolye_hazirlik olayı gelene dek
+  atolyeCiz();
 }
 function atolyeProjeCiz(){
   const T = S.atolye, el = $("#atolyeProjeler"), g = atolyeGorunen(), c = T.canli, calisan = atolyeCalisiyor() ? c.proje : null;
@@ -1854,9 +1910,22 @@ function atolyeProjeCiz(){
     }
   });
 }
-function atolyeIzinCiz(){
-  const el = $("#atolyeIzinler"), liste = Object.values(S.ajan.bekleyen).filter(x => x.no === "atolye");
-  atolyeKoy(el, JSON.stringify(liste.map(x => [x.istek_id, x.gonderildi, x.karar])), el => {
+function atolyeIzinCiz(yerinde){
+  // yerinde: çalışan proje ekranda (kartlar iş kartının içinde); değilse sekmenin üstünde, proje adıyla
+  const T = S.atolye, liste = Object.values(S.ajan.bekleyen).filter(x => x.no === "atolye");
+  const ic = $("#atolyeIzinler"), ust = $("#atolyeIzinUst"), el = yerinde ? ic : ust, diger = yerinde ? ust : ic;
+  if (diger.childNodes.length){ diger.textContent = ""; diger._imza = null; }
+  ust.hidden = yerinde || !liste.length;
+  const c = T.canli, cal = atolyeCalisiyor() && c.proje ? c.proje : null, calAd = cal ? (c.uygulama || cal) : "";
+  atolyeKoy(el, JSON.stringify([yerinde, cal, calAd, liste.map(x => [x.istek_id, x.gonderildi, x.karar])]), el => {
+    if (!yerinde && liste.length){
+      const r = ajEl("div", "row");
+      r.appendChild(ajEl("b", "", "Atölye izin bekliyor"));
+      r.appendChild(ajEl("span", "mini", "Çalışan proje: " + (calAd || "—")));
+      r.appendChild(ajEl("span", "spacer"));
+      if (cal){ const git = ajEl("button", "btn sm", "Projeye git"); git.onclick = () => atolyeSec(cal); r.appendChild(git); }
+      el.appendChild(r);
+    }
     for (const iz of liste) el.appendChild(ajanIzinKart(iz));   // Ajan sekmesinin kart bileşeni ("hep" düğmesi yok: hep_gizli)
   });
 }

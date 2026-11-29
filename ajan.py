@@ -1093,6 +1093,31 @@ def atolye_korunan_mu(yol: str, cwd: Path) -> bool:
     return len(goreli) == 1 and goreli[0] in ATOLYE_KORUNAN_DOSYALAR
 
 
+# Varsayılan açık eklentilerin (GOOSE_EKLENTILERI_ACIK: developer, analyze) salt-okuma araçları.
+# Gerçek Goose'un gönderdiği araç listesi: analyze, edit, load_skill, read_image, shell, tree, write.
+ATOLYE_OKUMA_ARACLARI = frozenset({"tree", "analyze"})
+
+
+def _atolye_okuma_araci_mi(ad: str) -> bool:
+    ad = str(ad).lower()
+    onek, _, kok = ad.rpartition("__")
+    if onek and onek not in ("developer", "analyze"):
+        return False
+    return kok in ATOLYE_OKUMA_ARACLARI
+
+
+def _komut_anahtari_var(obj, derinlik=0) -> bool:
+    """Girdinin herhangi bir derinliğinde komut anahtarı (command/cmd/script/code) var mı?"""
+    if derinlik > _DERINLIK:
+        return True   # taranamayan derinlik: güvenli taraf
+    if isinstance(obj, dict):
+        return any((isinstance(k, str) and k.lower() in _KOMUT_ANAHTARLARI) or _komut_anahtari_var(v, derinlik + 1)
+                   for k, v in obj.items())
+    if isinstance(obj, (list, tuple)):
+        return any(_komut_anahtari_var(v, derinlik + 1) for v in obj)
+    return False
+
+
 def _yazma_hedefleri(arac: str, girdi, cwd: Path) -> list:
     """Bekçi'nin yazma aracı yol çıkarımı (yol alanları + yama başlıkları)."""
     d = _YazmaDenetimi(cwd, "patch" in arac)
@@ -1808,8 +1833,9 @@ class AjanYoneticisi:
                 elif time.monotonic() >= tolerans:
                     break   # ajan iptali kapatmadı: yine de dön (geç gelen yanıt yok sayılır)
         finally:
+            gec = not bitti.is_set()   # tolerans doldu, eski prompt hâlâ sürüyor
             with self._kilit:
-                if nesil == self._nesil and self._atolye_tur == sid:
+                if nesil == self._nesil and self._atolye_tur == sid and not gec:
                     self._atolye_tur = None
                 a = self._atolye.get(sid)
                 toplam = "".join(a["metin"]) if a else ""
@@ -1818,6 +1844,10 @@ class AjanYoneticisi:
                 if sonuc.get("r") is not None and nesil == self._nesil:
                     self.son_tur_sonucu = sonuc["r"]
             self._atolye_bekleyen_iptal(ist, sid, artik)
+            if gec:
+                # tur, prompt yanıtı gelene dek meşgul kalır: yeni tur geç olayları yutmasın
+                threading.Thread(target=self._atolye_gec_bitis, args=(sid, nesil, bitti, sonuc),
+                                 daemon=True).start()
         out = {"metin": toplam, "stopReason": "", "araclar": araclar}
         if iptal_neden:
             out["stopReason"] = "cancelled"
@@ -1828,6 +1858,17 @@ class AjanYoneticisi:
         else:
             out["stopReason"] = (sonuc.get("r") or {}).get("stopReason") or "end_turn"
         return out
+
+    def _atolye_gec_bitis(self, sid: str, nesil: int, bitti: threading.Event, sonuc: dict) -> None:
+        while not bitti.wait(0.5):
+            with self._kilit:
+                if nesil != self._nesil or self._atolye_tur != sid:
+                    return   # baslat/kapat ya da atolye_kapat turu zaten sıfırladı
+        with self._kilit:
+            if nesil == self._nesil and self._atolye_tur == sid:
+                self._atolye_tur = None
+                if sonuc.get("r") is not None:
+                    self.son_tur_sonucu = sonuc["r"]
 
     def _atolye_iptal(self, ist, sid: str) -> None:
         with self._kilit:
@@ -1895,10 +1936,15 @@ class AjanYoneticisi:
         girdi_ = girdi if girdi is not None else {}
         karar = degerlendir(arac, girdi_, cwd, self._kurallar or {}, set())
         adlar_k = [str(x).lower() for x in adlar + [arac]]
-        tur_k = str(tc.get("kind") or bilgi.get("kind") or "").lower()
-        shell = any("shell" in x for x in adlar_k) or tur_k == "execute" or "shell" in tur_k
-        korunan = any(_yazma_araci_mi(x) for x in adlar_k) and any(
+        turler = [str(k).lower() for k in (tc.get("kind"), bilgi.get("kind")) if k]
+        yazma = any(_yazma_araci_mi(x) for x in adlar_k)
+        shell = (any("shell" in x for x in adlar_k) or any(k == "execute" or "shell" in k for k in turler)
+                 or (not yazma and _komut_anahtari_var(girdi_)))
+        korunan = yazma and any(
             atolye_korunan_mu(y, cwd) for y in _yazma_hedefleri(arac.lower(), girdi_, cwd))
+        # otomatik kabul yalnız izin listesinde: yazma araçları ve bilinen salt-okuma araçları
+        # (gerçek _meta adlarının hepsi listede olmalı); kalan her araç karta düşer
+        izinli = yazma or (bool(adlar) and all(_atolye_okuma_araci_mi(x) for x in adlar))
         uyari = karar.uyari or ("Araç adı doğrulanamadı" if supheli else None)
         sonuc, neden = None, ""
         if karar.tur == "ret":
@@ -1907,7 +1953,7 @@ class AjanYoneticisi:
             sonuc, neden = "otomatik_ret", self.ATOLYE_SHELL_NEDENI
         elif korunan:
             sonuc, neden = "otomatik_ret", self.ATOLYE_KORUNAN_NEDENI
-        elif not uyari and not onay:
+        elif izinli and not uyari and not onay:
             sonuc = "otomatik_kabul"
         if sonuc:
             with self._kilit:   # iptal ile yarış: karar + yanıt aynı kilit altında

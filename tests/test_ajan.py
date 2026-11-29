@@ -700,6 +700,74 @@ class AjanTestleri(unittest.TestCase):
         self.assertEqual(self.y.son_tur_sonucu.get("stopReason"), "cancelled")
         self.assertFalse(self.y.tur_suruyor())
 
+    # ---- Atölye düzeltme turu 1 ----
+    def test_atolye_komut_anahtarli_arac_reddedilir(self):
+        ad = arac_adimlari("computercontroller__automation_script",
+                           {"language": "powershell", "script": "Write-Output merhaba"})
+        ad += arac_adimlari("foo", {"opts": [{"ayar": {"cmd": "echo"}}]}, tid="t2")
+        sid = self.atolye(ad)
+        r = self.y.atolye_istem(sid, "yap", zaman_asimi=10)
+        self.assertEqual([a["karar"] for a in r["araclar"]], ["otomatik_ret", "otomatik_ret"])
+        self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "reject_once")
+        self.assertIn("komut çalıştırılmaz", self.a_bul("karar")[0]["neden"])
+        self.assertEqual(self.bul("ajan_izin"), [])
+
+    def test_atolye_bilinmeyen_arac_kullaniciya_sorulur(self):
+        sid = self.atolye(arac_adimlari("memory__remember", {"bilgi": "x"}))
+        t, sonuc = self.arka_istem(sid, zaman_asimi=10)
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_izin")))
+        iz = self.bul("ajan_izin")[0]
+        self.assertEqual((iz["no"], iz["arac"]), ("atolye", "memory__remember"))
+        self.assertTrue(self.y.izin_cevapla(iz["istek_id"], "kabul", no="atolye"))
+        t.join(10)
+        self.assertEqual(sonuc["r"]["araclar"][0]["karar"], "kabul")
+
+    def test_atolye_bilinen_okuma_araci_otomatik(self):
+        ad = arac_adimlari("tree", {"path": "."}) + arac_adimlari("analyze", {"path": "app"}, tid="t2")
+        sid = self.atolye(ad)
+        r = self.y.atolye_istem(sid, "yap", zaman_asimi=10)
+        self.assertEqual([a["karar"] for a in r["araclar"]], ["otomatik_kabul", "otomatik_kabul"])
+        self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "allow_once")
+
+    def test_atolye_kind_iki_kaynaktan(self):
+        # istek kind'i "read", bildirim kind'i "execute": ikisi de denetlenir (a or b değil)
+        ad = arac_adimlari("tree", {"path": "."})
+        ad[0]["bildirim"]["update"]["kind"] = "execute"
+        ad[1]["izin"]["toolCall"]["kind"] = "read"
+        sid = self.atolye(ad)
+        r = self.y.atolye_istem(sid, "yap", zaman_asimi=10)
+        self.assertEqual(r["araclar"][0]["karar"], "otomatik_ret")
+
+    def test_atolye_korunan_yol_bicimleri(self):
+        self.proje = self.tmp / "proje"
+        self.proje.mkdir(exist_ok=True)
+        diff = "--- a/gradlew\n+++ b/gradlew\n@@ -1 +1 @@\n-a\n+b\n"
+        ad = (arac_adimlari("write", {"path": str(self.proje.resolve() / "gradlew"), "content": "x"}, tid="t1")
+              + arac_adimlari("write", {"path": (self.proje.resolve() / ".atolye" / "x").as_uri(),
+                                        "content": "x"}, tid="t2")
+              + arac_adimlari("write", {"path": "gradle/wrapper/x", "content": "x"}, tid="t3")
+              + arac_adimlari("apply_patch", {"patch": diff}, tid="t4"))
+        sid = self.atolye(ad)
+        r = self.y.atolye_istem(sid, "yap", zaman_asimi=10)
+        self.assertEqual([a["karar"] for a in r["araclar"]], ["otomatik_ret"] * 4)
+
+    def test_atolye_gec_kapanan_tur_mesgul_kalir(self):
+        sid = self.atolye([{"iptal_bekle": True, "gecikme": 1.0}])
+        rec = self.y.yeni()
+        self.y.ATOLYE_IPTAL_TOLERANSI = 0.1
+        durdur = threading.Event()
+        durdur.set()
+        r = self.y.atolye_istem(sid, "yap", zaman_asimi=10, durdur=durdur)
+        self.assertEqual(r["stopReason"], "cancelled")
+        self.assertTrue(self.y.tur_suruyor())   # eski prompt hâlâ sürüyor
+        with self.assertRaises(RuntimeError) as c:
+            self.y.atolye_istem(sid, "ikinci", zaman_asimi=5)
+        self.assertEqual(str(c.exception), "tur sürüyor")
+        with self.assertRaises(RuntimeError):
+            self.y.gonder(rec["no"], "selam")
+        self.assertTrue(self.bekle(lambda: not self.y.tur_suruyor(), 5))
+        self.assertEqual(self.y.son_tur_sonucu.get("stopReason"), "cancelled")
+
     def test_atolye_kapat(self):
         sid = self.atolye([])
         self.y.atolye_kapat(sid)

@@ -45,6 +45,11 @@ def guvenli_ad(tarif_veya_ad: str) -> str:
     return s
 
 
+def sahte_gradle() -> bool:
+    """Test kancası: ATOLYE_SAHTE_GRADLE=1 iken (exe'de asla) Gradle yerine tests/sahte_gradle.py çalışır."""
+    return os.environ.get("ATOLYE_SAHTE_GRADLE") == "1" and not DONMUS
+
+
 def projeler_dizini(klasor: Path) -> Path:
     d = Path(klasor) / "Projeler"
     d.mkdir(parents=True, exist_ok=True)
@@ -153,6 +158,8 @@ def android_arac_durumu() -> dict:
     else:
         eksik.append("Android SDK")
     d["hazir"] = not eksik
+    if not d["hazir"] and sahte_gradle():   # test kancası: gerçek SDK olmadan uçtan uca akış
+        d.update(hazir=True, eksikler=[], sahte=True)
     return d
 
 
@@ -243,6 +250,8 @@ class Derleme:
         self._basladi = False
 
     def _komut(self) -> list:
+        if sahte_gradle():
+            return [sys.executable, str(APP_DIR / "tests" / "sahte_gradle.py")]
         return [str(self.proje / "gradlew.bat"), "assembleDebug", "--console=plain"]
 
     def _env(self) -> dict:
@@ -336,6 +345,8 @@ class Derleme:
 
     def _gradle_durdur(self):
         """Arka plandaki Gradle daemon'unu kapatır; hatalar yok sayılır."""
+        if sahte_gradle():
+            return
         try:
             subprocess.run(
                 [str(self.proje / "gradlew.bat"), "--stop"], cwd=str(self.proje), env=self._env(),

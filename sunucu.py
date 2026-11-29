@@ -18,7 +18,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import atolye
 from ajan import AjanYoneticisi, goose_bul
+from atolye import Atolye, AtolyeAracEksik
 from motor import (
     MOTOR_VARSAYILAN_TUR, NO_WINDOW, VARSAYILAN_BAGLAM, YerelMotor, gguf_ayar,
     llama_server_yolu, motor_kur, motor_surumu, paket_sec, surec_agacini_kapat,
@@ -148,11 +150,23 @@ class Bus:
                 pass
 
 
+def sse_veri(evt) -> bytes:
+    """Olayı SSE satırına çevirir. Eşsiz UTF-16 vekil karakterleri (ör. bozuk dosya adı) UTF-8'e
+    kodlanamaz; o zaman \\uXXXX kaçışlı ASCII JSON'a düşülür (tarayıcı aynı metni çözer)."""
+    try:
+        return ("data: " + json.dumps(evt, ensure_ascii=False, default=str) + "\n\n").encode("utf-8")
+    except UnicodeEncodeError:
+        return ("data: " + json.dumps(evt, ensure_ascii=True, default=str) + "\n\n").encode("ascii")
+
+
 BUS = Bus()
 MOTOR = YerelMotor(BUS.publish)
 AJAN = AjanYoneticisi(BUS.publish)
+ATOLYE = Atolye(AJAN, BUS.publish)      # kendini AJAN.atolye_dinleyici ile bağlar
 KURULUM_KILIDI = threading.Lock()       # motor kurulumu sürerken tutulur
 AJAN_BASLAT_KILIDI = threading.Lock()   # AJAN.baslat çağrıları tek tek
+ATOLYE_BASLAT_KILIDI = threading.Lock()  # Atölye için ajan başlatılıp Atölye çağrılana dek tutulur
+ATOLYE_IPTAL = threading.Event()        # başlatma sürerken gelen /api/atolye/durdur
 KAPANIYOR = threading.Event()           # uygulama kapanırken arka plan başlatmaları vazgeçer
 MOTOR_KURULUYOR_MESAJI = "Motor kuruluyor. Kurulum bitince tekrar deneyin."
 MOTOR_ACIK_MESAJI = "Yerel motor ekran kartını kullanıyor. Önce Ajan sekmesinden motoru kapatın."
@@ -849,7 +863,8 @@ def gpu_cakismasi():
 
 def bekci_mesgul():
     return bool(AJAN.tur_suruyor() or AJAN.izin_bekliyor() or KURULUM_KILIDI.locked()
-                or AJAN_BASLAT_KILIDI.locked() or MOTOR.bilgi().get("durum") == "yukleniyor")
+                or AJAN_BASLAT_KILIDI.locked() or MOTOR.bilgi().get("durum") == "yukleniyor"
+                or atolye_mesgul())
 
 
 def tam_sayi(body, anahtar, alt, ust):
@@ -949,6 +964,202 @@ def ajan_baslat_is(folder, yol, sahte):
         _ajan_hata(f"Ajan başlatılamadı: {e}")
     finally:
         AJAN_BASLAT_KILIDI.release()
+
+
+def ajan_baslat_denetle(folder, yol_istek=""):
+    """/api/ajan/baslat ön denetimleri (GPU kilidi kuralları dahil).
+
+    Başarılıysa AJAN_BASLAT_KILIDI ALINMIŞ olarak (None, (yol, sahte)) döner; çağıran ajan_baslat_is'i
+    başlatmalı (kilidi o bırakır) ya da kilidi kendisi bırakmalı. Başarısızsa ((kod, gövde), None)."""
+    with JOB_LOCK:
+        hata = gpu_cakismasi()
+    if hata:
+        return (409, {"hata": hata}), None
+    sahte = os.environ.get("HS_SAHTE_ACP") == "1" and not DONMUS
+    yol = None
+    if not sahte:
+        if goose_bul(AYARLAR) is None:
+            return (400, {"hata": GOOSE_YOK_MESAJI, "goose_yok": True}), None
+        if KURULUM_KILIDI.locked():
+            return (409, {"hata": MOTOR_KURULUYOR_MESAJI}), None
+        if llama_server_yolu() is None:
+            return (400, {"hata": "Motor kurulu değil. Önce motoru kurun."}), None
+        yol = (yol_istek or "").strip().strip('"') or varsayilan_gguf(folder)
+        if not yol or not gguf_mi(Path(yol)):
+            return (400, {"hata": "GGUF modeli bulunamadı. Önce bir .gguf dosyası ekleyin."}), None
+    if not AJAN_BASLAT_KILIDI.acquire(blocking=False):
+        return (409, {"hata": "Ajan zaten başlatılıyor."}), None
+    if not sahte and KURULUM_KILIDI.locked():  # kur: önce kilit, sonra bu kilidi denetler (simetrik)
+        AJAN_BASLAT_KILIDI.release()
+        return (409, {"hata": MOTOR_KURULUYOR_MESAJI}), None
+    return None, (yol, sahte)
+
+
+# ---------------------------------------------------------------- Atölye
+
+ATOLYE_CALISIYOR_MESAJI = "Atölye çalışıyor. Bitmesini bekleyin ya da Atölye'yi durdurun."
+ATOLYE_AJAN_TURU_MESAJI = "Ajan sekmesinde bir sohbet turu sürüyor. Bitmesini bekleyin."
+ATOLYE_PROJE_ADI = re.compile(r"[A-Za-z0-9_]{1,40}")
+ATOLYE_DOSYA_SINIRI = 500
+ATOLYE_ATLA_DIZIN = {"build", ".gradle", ".atolye", ".idea", ".git"}
+ATOLYE_TARIF_SINIRI = 8000
+ATOLYE_YONERGE = (
+    "Android araçlarını Android Studio ile kurun:\n"
+    "1) Android Studio'yu açın (kurulu değilse developer.android.com/studio adresinden indirin).\n"
+    "2) More Actions (ya da Tools) → SDK Manager'ı açın.\n"
+    "3) SDK Platforms sekmesinde Android 36 (API 36) platformunu işaretleyin.\n"
+    "4) SDK Tools sekmesinde Android SDK Build-Tools ve Android SDK Platform-Tools'u işaretleyin.\n"
+    "5) Apply / OK ile kurun; çıkan lisans sözleşmelerini okuyup kendiniz kabul edin.\n"
+    "JDK için Android Studio ile gelen JBR yeterlidir. Kurulum bitince araç durumunu yenileyin."
+)
+TELEFON_YOK_MESAJI = ("Bağlı telefon bulunamadı. Telefonu USB kablosuyla bağlayın, Geliştirici seçeneklerinden "
+                      "USB hata ayıklamayı açın ve telefonda çıkan izni onaylayın.")
+
+
+def atolye_mesgul():
+    return bool(ATOLYE.calisiyor() or ATOLYE_BASLAT_KILIDI.locked())
+
+
+def atolye_proje_yolu(folder, ad):
+    """Geçerli ad ve <klasör>/Projeler altında var olan klasörse yolu, değilse None döner."""
+    if not folder or not isinstance(ad, str) or not ATOLYE_PROJE_ADI.fullmatch(ad):
+        return None
+    kok = Path(folder) / "Projeler"
+    yol = kok / ad
+    try:
+        if yol.is_dir() and yol.resolve().parent == kok.resolve():
+            return yol
+    except OSError:
+        pass
+    return None
+
+
+def atolye_apk(proje: Path):
+    d = proje / "app" / "build" / "outputs" / "apk" / "debug"
+    try:
+        apkler = sorted((f for f in d.glob("*.apk") if f.is_file()), key=lambda f: f.stat().st_mtime, reverse=True)
+    except OSError:
+        return None
+    return apkler[0] if apkler else None
+
+
+def atolye_dosyalari(proje: Path, sinir=ATOLYE_DOSYA_SINIRI):
+    """Proje dosyaları (göreli, posix); build/.gradle/.atolye hariç. (liste, kesildi_mi) döner."""
+    sonuc = []
+    for kok, dizinler, dosyalar in os.walk(proje):
+        dizinler[:] = sorted(d for d in dizinler if d not in ATOLYE_ATLA_DIZIN)
+        rel = Path(kok).relative_to(proje)
+        for f in sorted(dosyalar):
+            sonuc.append((rel / f).as_posix())
+            if len(sonuc) >= sinir:
+                return sonuc, True
+    return sonuc, False
+
+
+def atolye_proje_bilgisi(yol: Path):
+    durum = None
+    if ATOLYE.calisiyor():
+        canli = ATOLYE.durum()
+        if canli.get("proje") == yol.name:
+            durum = canli
+    if durum is None:
+        try:
+            durum = json.loads((yol / ".atolye" / "durum.json").read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            durum = None
+        if not isinstance(durum, dict):
+            durum = {"proje": yol.name, "asama": "bilinmiyor"}
+    dosyalar, kesik = atolye_dosyalari(yol)
+    apk = atolye_apk(yol)
+    boyut = None
+    if apk:
+        try:
+            boyut = apk.stat().st_size
+        except OSError:
+            apk = None
+    return {"ad": yol.name, "yol": str(yol), "durum": durum, "dosyalar": dosyalar, "dosyalar_kesik": kesik,
+            "apk": str(apk) if apk else None, "boyut": boyut}
+
+
+def atolye_arac_bilgisi():
+    d = atolye.android_arac_durumu()
+    d["cihazlar"] = atolye.adb_cihazlar(d) if d.get("adb") else []
+    return d
+
+
+def _atolye_arac_eksik(e):
+    return {"hata": str(e), "eksikler": list(e.eksikler), "arac_eksik": True}
+
+
+def atolye_baslat_is(folder, yol, sahte, islem, proje):
+    """ATOLYE_BASLAT_KILIDI ve AJAN_BASLAT_KILIDI alınmış olarak çağrılır: önce ajanı (gerekirse motoru)
+    başlatır, sonra islem()'i (ATOLYE.yeni/istek) çağırır. Hata olursa atolye_sonuc ok=false yayınlar."""
+    hata = None
+    try:
+        ajan_baslat_is(folder, yol, sahte)  # AJAN_BASLAT_KILIDI'ni bırakır
+        if KAPANIYOR.is_set():
+            return
+        bilgi = AJAN.bilgi()
+        if ATOLYE_IPTAL.is_set():
+            hata = "Durduruldu"
+        elif bilgi.get("durum") != "bagli":
+            hata = bilgi.get("hata") or "Ajan başlatılamadı."
+        else:
+            ad = islem()
+            proje = proje or ad
+    except AtolyeAracEksik as e:
+        hata = str(e)
+    except Exception as e:  # noqa: BLE001 - ValueError/RuntimeError Türkçe mesaj taşır
+        hata = str(e) or "Atölye başlatılamadı."
+    finally:
+        ATOLYE_BASLAT_KILIDI.release()
+        if hata:
+            BUS.publish({"type": "atolye_sonuc", "proje": proje, "ok": False, "apk": None, "boyut": None,
+                         "hata": hata})
+
+
+def atolye_calistir(folder, islem, proje=None):
+    """/api/atolye/yeni ve /istek ortak akışı; (kod, gövde) döner. Ajan bağlıysa islem() hemen çağrılır;
+    değilse ajan_baslat_is arka planda çalışır ve islem() ondan sonra çağrılır (baslatiliyor=True)."""
+    if atolye_mesgul():
+        return 409, {"hata": ATOLYE_CALISIYOR_MESAJI}
+    if AJAN.tur_suruyor():
+        return 409, {"hata": ATOLYE_AJAN_TURU_MESAJI}
+    arac = atolye.android_arac_durumu()
+    if not arac.get("hazir"):
+        return 409, _atolye_arac_eksik(AtolyeAracEksik(arac.get("eksikler")))
+    if AJAN.bilgi().get("durum") == "bagli":
+        try:
+            ad = islem()
+        except AtolyeAracEksik as e:
+            return 409, _atolye_arac_eksik(e)
+        except ValueError as e:
+            return 400, {"hata": str(e) or "Geçersiz istek."}
+        except RuntimeError as e:
+            m = str(e)
+            return 409, {"hata": ATOLYE_CALISIYOR_MESAJI if m == "Atölye çalışıyor" else (m or ATOLYE_CALISIYOR_MESAJI)}
+        return 200, {"ok": True, "proje": proje or ad, "baslatiliyor": False}
+    if not ATOLYE_BASLAT_KILIDI.acquire(blocking=False):
+        return 409, {"hata": ATOLYE_CALISIYOR_MESAJI}
+    try:
+        hata, hazir = ajan_baslat_denetle(folder)
+        if hata:
+            ATOLYE_BASLAT_KILIDI.release()
+            return hata
+        yol, sahte = hazir
+        ATOLYE_IPTAL.clear()
+        BUS.publish({"type": "atolye_baslatma", "durum": "ajan_baslatiliyor", "proje": proje})
+        try:
+            threading.Thread(target=atolye_baslat_is, args=(folder, yol, sahte, islem, proje),
+                             daemon=True).start()
+        except BaseException:
+            AJAN_BASLAT_KILIDI.release()
+            raise
+    except BaseException:
+        if ATOLYE_BASLAT_KILIDI.locked():
+            ATOLYE_BASLAT_KILIDI.release()
+        raise
+    return 200, {"ok": True, "proje": proje, "baslatiliyor": True}
 
 
 def is_baslat(body):
@@ -1052,7 +1263,10 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _json(self, code, obj):
-        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        try:
+            data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError:  # eşsiz vekil karakter (ör. bozuk dosya adı): kaçışlı ASCII JSON
+            data = json.dumps(obj, ensure_ascii=True).encode("ascii")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
@@ -1103,6 +1317,8 @@ class Handler(BaseHTTPRequestHandler):
                         "motor_kurulu": llama_server_yolu() is not None,
                         "motor_kuruluyor": KURULUM_KILIDI.locked(),
                         "goose": str(goose_bul(AYARLAR) or "") or None,
+                        "atolye": ATOLYE.durum(),
+                        "atolye_baslatiliyor": ATOLYE_BASLAT_KILIDI.locked(),
                     },
                 )
             elif path == "/api/modeller":
@@ -1123,6 +1339,17 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(400, {"hata": "Sohbet numarası geçersiz."})
                 baslamadi = AJAN.bilgi().get("durum") == "durdu" and not AJAN.sohbetler()
                 self._json(200, {"gecmis": [] if baslamadi else AJAN.gecmis(no)})
+            elif path == "/api/atolye/arac-durumu":
+                self._json(200, atolye_arac_bilgisi())
+            elif path == "/api/atolye/projeler":
+                folder = aktif_klasor()
+                self._json(200, {"projeler": ATOLYE.projeler(folder) if folder else []})
+            elif path == "/api/atolye/proje":
+                ad = (parse_qs(urlparse(self.path).query).get("ad") or [""])[0]
+                yol = atolye_proje_yolu(aktif_klasor(), ad)
+                if yol is None:
+                    return self._json(400, {"hata": "Proje adı geçersiz ya da proje bulunamadı."})
+                self._json(200, atolye_proje_bilgisi(yol))
             elif path == "/api/olaylar":
                 self._sse()
             else:
@@ -1149,8 +1376,9 @@ class Handler(BaseHTTPRequestHandler):
                 "sohbet": CHAT.info(),
                 "motor": MOTOR.bilgi(),
                 "ajan": AJAN.bilgi(),
+                "atolye": ATOLYE.durum(),
             }
-            self.wfile.write(("data: " + json.dumps(snap, ensure_ascii=False) + "\n\n").encode("utf-8"))
+            self.wfile.write(sse_veri(snap))
             self.wfile.flush()
             while True:
                 try:
@@ -1162,10 +1390,7 @@ class Handler(BaseHTTPRequestHandler):
                             batch.append(q.get_nowait())
                         except queue.Empty:
                             break
-                    payload = "".join(
-                        "data: " + json.dumps(e, ensure_ascii=False) + "\n\n" for e in batch
-                    )
-                    self.wfile.write(payload.encode("utf-8"))
+                    self.wfile.write(b"".join(sse_veri(e) for e in batch))
                 except queue.Empty:
                     self.wfile.write(b": ping\n\n")
                 self.wfile.flush()
@@ -1206,6 +1431,8 @@ class Handler(BaseHTTPRequestHandler):
                 p = p.resolve()
                 if JOB and JOB.running():
                     return self._json(409, {"hata": "Çalışan işlem varken klasör değiştirilemez."})
+                if atolye_mesgul():
+                    return self._json(409, {"hata": "Atölye çalışırken klasör değiştirilemez."})
                 CHAT.close()
                 AJAN.kapat()
                 AYARLAR["klasor"] = str(p)
@@ -1303,6 +1530,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True})
             elif path.startswith(("/api/motor/", "/api/ajan/")):
                 self._ajan_motor_post(path, body)
+            elif path.startswith("/api/atolye/"):
+                self._atolye_post(path, body)
             elif path == "/api/kapat":
                 self._json(200, {"ok": True})
                 threading.Thread(target=kapat, daemon=True).start()
@@ -1342,6 +1571,8 @@ class Handler(BaseHTTPRequestHandler):
             folder = aktif_klasor()
             if not folder or not folder.exists():
                 return self._json(400, {"hata": "Önce bir Heretic klasörü seçin."})
+            if atolye_mesgul():
+                return self._json(409, {"hata": ATOLYE_CALISIYOR_MESAJI})
             if KURULUM_KILIDI.locked():
                 return self._json(409, {"hata": MOTOR_KURULUYOR_MESAJI})
             yol = (body.get("yol") or "").strip().strip('"')
@@ -1398,27 +1629,12 @@ class Handler(BaseHTTPRequestHandler):
             folder = aktif_klasor()
             if not folder or not folder.exists():
                 return self._json(400, {"hata": "Önce bir Heretic klasörü seçin."})
-            with JOB_LOCK:
-                hata = gpu_cakismasi()
+            if atolye_mesgul():
+                return self._json(409, {"hata": ATOLYE_CALISIYOR_MESAJI})
+            hata, hazir = ajan_baslat_denetle(folder, body.get("yol"))
             if hata:
-                return self._json(409, {"hata": hata})
-            sahte = os.environ.get("HS_SAHTE_ACP") == "1" and not DONMUS
-            yol = None
-            if not sahte:
-                if goose_bul(AYARLAR) is None:
-                    return self._json(400, {"hata": GOOSE_YOK_MESAJI, "goose_yok": True})
-                if KURULUM_KILIDI.locked():
-                    return self._json(409, {"hata": MOTOR_KURULUYOR_MESAJI})
-                if llama_server_yolu() is None:
-                    return self._json(400, {"hata": "Motor kurulu değil. Önce motoru kurun."})
-                yol = (body.get("yol") or "").strip().strip('"') or varsayilan_gguf(folder)
-                if not yol or not gguf_mi(Path(yol)):
-                    return self._json(400, {"hata": "GGUF modeli bulunamadı. Önce bir .gguf dosyası ekleyin."})
-            if not AJAN_BASLAT_KILIDI.acquire(blocking=False):
-                return self._json(409, {"hata": "Ajan zaten başlatılıyor."})
-            if not sahte and KURULUM_KILIDI.locked():  # kur: önce kilit, sonra bu kilidi denetler (simetrik)
-                AJAN_BASLAT_KILIDI.release()
-                return self._json(409, {"hata": MOTOR_KURULUYOR_MESAJI})
+                return self._json(*hata)
+            yol, sahte = hazir
             try:
                 threading.Thread(target=ajan_baslat_is, args=(folder, yol, sahte), daemon=True).start()
             except BaseException:
@@ -1435,6 +1651,8 @@ class Handler(BaseHTTPRequestHandler):
                 traceback.print_exc()
                 return self._json(409, {"hata": "Sohbet açılamadı."})
         if path in ("/api/ajan/ac", "/api/ajan/gonder"):
+            if path == "/api/ajan/gonder" and atolye_mesgul():  # Atölye adımları arasında da tur açılmasın
+                return self._json(409, {"hata": "Atölye çalışıyor; Ajan sohbeti Atölye bitince kullanılabilir."})
             try:
                 no = int(body.get("no"))
             except (TypeError, ValueError):
@@ -1457,11 +1675,18 @@ class Handler(BaseHTTPRequestHandler):
             if karar not in ("kabul", "hep", "ret"):
                 return self._json(400, {"hata": "Karar kabul, hep ya da ret olmalı."})
             no = body.get("no")
-            try:
-                no = None if no is None else int(no)
-            except (TypeError, ValueError):
-                return self._json(400, {"hata": "Sohbet numarası geçersiz."})
-            if AJAN.izin_cevapla(str(body.get("istek_id") or ""), karar, no):
+            istek_id = str(body.get("istek_id") or "")
+            if no != "atolye":   # "atolye": Atölye izin kartı; diğerleri sohbet numarası
+                try:
+                    no = None if no is None else int(no)
+                except (TypeError, ValueError):
+                    return self._json(400, {"hata": "Sohbet numarası geçersiz."})
+            if no is None:  # numarasız cevap Atölye kartını cevaplamaz (kart no="atolye" taşır)
+                kart = next((b for b in (AJAN.bilgi().get("bekleyen") or [])
+                             if isinstance(b, dict) and b.get("istek_id") == istek_id), None)
+                if kart is not None and kart.get("no") == "atolye":
+                    return self._json(409, {"hata": "Bu izin isteği Atölye'ye ait; Atölye sekmesinden cevaplayın."})
+            if AJAN.izin_cevapla(istek_id, karar, no):
                 return self._json(200, {"ok": True})
             return self._json(409, {"hata": "İzin isteği bulunamadı ya da süresi doldu."})
         if path == "/api/ajan/durdur":
@@ -1472,12 +1697,77 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         self._json(404, {"hata": "bulunamadı"})
 
+    def _atolye_post(self, path, body):
+        if path == "/api/atolye/arac-durumu":
+            return self._json(200, atolye_arac_bilgisi())
+        if path == "/api/atolye/arac-kur":  # bu sürümde indirme yok: eksikler + yönerge
+            d = atolye.android_arac_durumu()
+            return self._json(200, {"hazir": bool(d.get("hazir")), "eksikler": d.get("eksikler") or [],
+                                    "yonerge": ATOLYE_YONERGE})
+        if path == "/api/atolye/durdur":
+            ATOLYE_IPTAL.set()
+            threading.Thread(target=ATOLYE.durdur, daemon=True).start()  # gradlew --stop ~20 sn sürebilir
+            return self._json(200, {"ok": True})
+        folder = aktif_klasor()
+        if not folder or not folder.exists():
+            return self._json(400, {"hata": "Önce bir Heretic klasörü seçin."})
+        onay = bool(body.get("onay_modu"))
+        if path == "/api/atolye/yeni":
+            tarif = body.get("tarif")
+            if not isinstance(tarif, str) or not tarif.strip():
+                return self._json(400, {"hata": "Uygulama tarifi boş."})
+            if len(tarif) > ATOLYE_TARIF_SINIRI:
+                return self._json(400, {"hata": f"Tarif en çok {ATOLYE_TARIF_SINIRI} karakter olabilir."})
+            return self._json(*atolye_calistir(folder, lambda: ATOLYE.yeni(folder, tarif, onay)))
+        ad = body.get("proje")
+        yol = atolye_proje_yolu(folder, ad)
+        if yol is None:
+            return self._json(400, {"hata": "Proje adı geçersiz ya da proje bulunamadı."})
+        if path == "/api/atolye/istek":
+            metin = body.get("metin")
+            if not isinstance(metin, str) or not metin.strip():
+                return self._json(400, {"hata": "İstek metni boş."})
+            if len(metin) > ATOLYE_TARIF_SINIRI:
+                return self._json(400, {"hata": f"İstek en çok {ATOLYE_TARIF_SINIRI} karakter olabilir."})
+            return self._json(*atolye_calistir(folder, lambda: ATOLYE.istek(folder, ad, metin, onay), proje=ad))
+        if path == "/api/atolye/yukle":
+            apk = atolye_apk(yol)
+            if apk is None:
+                return self._json(409, {"hata": "Önce derleyin: bu projede APK yok."})
+            arac = atolye.android_arac_durumu()
+            if not arac.get("adb"):
+                return self._json(409, {"hata": "adb bulunamadı. Android Studio → SDK Manager'dan "
+                                                "Android SDK Platform-Tools'u kurun."})
+            cihazlar = atolye.adb_cihazlar(arac)
+            if not cihazlar:
+                return self._json(409, {"hata": TELEFON_YOK_MESAJI})
+            if len(cihazlar) > 1:
+                return self._json(409, {"hata": "Birden fazla cihaz bağlı. Yalnızca yükleme yapılacak telefonu "
+                                                "bağlı bırakın.", "cihazlar": cihazlar})
+            r = atolye.adb_yukle(arac, str(apk))  # en çok 120 sn; genel kilit tutulmaz
+            if r.get("ok"):
+                return self._json(200, {"ok": True, "apk": str(apk), "cihaz": cihazlar[0], "cikti": r.get("cikti", "")})
+            return self._json(502, {"ok": False, "hata": "Telefona yüklenemedi.", "cikti": r.get("cikti", "")})
+        if path == "/api/atolye/klasorde-goster":
+            apk = atolye_apk(yol)
+            if apk is not None:
+                subprocess.Popen(["explorer", "/select,", str(apk)])
+            else:
+                subprocess.Popen(["explorer", str(yol)])
+            return self._json(200, {"ok": True})
+        self._json(404, {"hata": "bulunamadı"})
+
 
 SERVER = None
 
 
 def temizle():
     KAPANIYOR.set()
+    ATOLYE_IPTAL.set()
+    try:
+        ATOLYE.durdur()  # derleme sürüyorsa Gradle'ı da durdurur (en çok ~20 sn)
+    except Exception:
+        pass
     try:
         CHAT.close()
     except Exception:

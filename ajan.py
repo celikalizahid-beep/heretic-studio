@@ -1411,6 +1411,33 @@ class AjanYoneticisi:
             return bool(self._bekleyen)
 
     # ---- sohbetler ----
+    def yeniden_adlandir(self, no: int, ad: str) -> dict:
+        """Yalnız görünen adı değiştirir (klasör aynı kalır); Goose başlığı artık ezmez."""
+        if not isinstance(ad, str):
+            raise ValueError("Ad 1-80 karakter olmalı")
+        ad = "".join(c for c in ad if not (c < " " or c == "\x7f" or "\ud800" <= c <= "\udfff")).strip()
+        if not 1 <= len(ad) <= 80:
+            raise ValueError("Ad 1-80 karakter olmalı")
+        s = self._sohbet(no)
+        if s is None:
+            raise KeyError(no)
+        with self._kilit:
+            eski = (s.get("baslik"), s.get("elle_ad"))
+            s["baslik"], s["elle_ad"] = ad, True
+            kopya = dict(s)
+        try:
+            self._sohbetler_kaydet()
+        except OSError as e:
+            with self._kilit:
+                for anahtar, deger in zip(("baslik", "elle_ad"), eski):
+                    if deger is None:
+                        s.pop(anahtar, None)
+                    else:
+                        s[anahtar] = deger
+            raise RuntimeError(f"sohbetler.json yazılamadı: {e}")
+        self._yayinla({"type": "ajan_sohbetler", "no": no})
+        return kopya
+
     def yeni(self) -> dict:
         ist = self._istemci_al()
         with self._yeni_kilidi:
@@ -1752,7 +1779,7 @@ class AjanYoneticisi:
         elif tur == "session_info_update":
             baslik = u.get("title")
             s = self._sohbet(no)
-            if baslik and s is not None:
+            if baslik and s is not None and not s.get("elle_ad"):
                 with self._kilit:
                     s["baslik"] = baslik
                 try:

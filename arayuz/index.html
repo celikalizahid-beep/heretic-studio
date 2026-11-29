@@ -148,6 +148,9 @@ details summary{cursor:pointer;color:var(--muted);margin:6px 0 12px}
 .ajan-chat:hover{border-color:var(--faint)}
 .ajan-chat.on{border-color:var(--accent);background:var(--accent-bg)}
 .ajan-chat span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ajan-chat .ajan-ad-btn{flex:none;border:0;background:transparent;color:var(--faint);cursor:pointer;padding:2px 6px;font-size:14px;line-height:1}
+.ajan-chat .ajan-ad-btn:hover{color:var(--accent)}
+.ajan-chat input.ajan-ad-in{flex:1;min-width:0;width:100%;box-sizing:border-box;padding:2px 6px;font:inherit}
 .arac{max-width:92%;margin:0 0 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);padding:9px 12px;min-width:0}
 .arac .bas{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .arac .bas b{font-weight:600}
@@ -774,7 +777,7 @@ function connect(){
       case "sohbet_hata": chatError(ev.text); break;
       case "sohbet_log": $("#chatModelHint").textContent = ev.text; break;
       case "motor_durum": case "motor_indirme": case "ajan_durum": case "ajan_mesaj": case "ajan_arac":
-      case "ajan_izin": case "ajan_karar": case "ajan_tur_bitti": case "ajan_kullanim": ajanOlay(ev); break;
+      case "ajan_izin": case "ajan_karar": case "ajan_tur_bitti": case "ajan_kullanim": case "ajan_sohbetler": ajanOlay(ev); break;
       case "atolye_durum": case "atolye_asama": case "atolye_gunluk": case "atolye_arac": case "atolye_sonuc":
       case "atolye_baslatma": atolyeOlay(ev); break;
     }
@@ -1218,6 +1221,9 @@ function ajanOlay(ev){
       else if (ev.asama === "hata"){ A.indirme = null; A.kuruluyor = false; toast("Motor indirilemedi: " + (ev.hata || ""), "bad"); }
       else { A.indirme = ev; A.kuruluyor = true; }
       break;
+    case "ajan_sohbetler":
+      ajanListele().catch(() => {});
+      break;
     case "ajan_durum":
       A.bilgi = {...(A.bilgi || {}), durum:ev.durum, hata:ev.hata || ""};
       if (ev.durum === "bagli"){ A.baslatiyor = false; ajanListele(); }
@@ -1347,15 +1353,73 @@ function ajanUstCiz(){
 }
 function ajanListeCiz(){
   const A = S.ajan, box = $("#ajanListe");
+  const eskiGirdi = box.querySelector(".ajan-ad-in");
+  if (eskiGirdi) eskiGirdi.onblur = null;   // yeniden çizim sırasındaki sahte odak kaybı düzenlemeyi bozmasın
   box.textContent = "";
   if (!A.sohbetler.length){ box.appendChild(ajEl("div", "mini", "Henüz sohbet yok.")); }
   [...A.sohbetler].sort((x, y) => y.no - x.no).forEach(s => {
     const d = ajEl("div", "ajan-chat" + (s.no === A.aktif ? " on" : ""));
-    d.appendChild(ajEl("span", "", s.ad || ("Sohbet " + s.no)));
+    const gorunen = s.elle_ad && s.baslik ? s.baslik : (s.ad || ("Sohbet " + s.no));
+    if (A.duzenle && A.duzenle.no === s.no){
+      d.appendChild(ajanAdGirdisi(s, gorunen));
+      box.appendChild(d);
+      return;
+    }
+    const ad = ajEl("span", "", gorunen);
+    ad.title = gorunen;
+    d.appendChild(ad);
     if (Object.values(A.bekleyen).some(x => x.no === s.no)) d.appendChild(ajEl("span", "chip warn", "izin")).style.flex = "none";
+    const kalem = ajEl("button", "ajan-ad-btn", "✎");
+    kalem.type = "button"; kalem.title = "Adı düzenle"; kalem.setAttribute("aria-label", "Sohbet adını düzenle");
+    kalem.onclick = e => { e.stopPropagation(); ajanAdDuzenle(s.no, gorunen); };
+    ad.ondblclick = e => { e.stopPropagation(); ajanAdDuzenle(s.no, gorunen); };
+    d.appendChild(kalem);
     d.onclick = () => ajanAc(s.no);
     box.appendChild(d);
   });
+}
+function ajanAdDuzenle(no, deger){
+  S.ajan.duzenle = {no, ilk: deger, deger, odak: true};
+  ajanListeCiz();
+}
+function ajanAdGirdisi(s, gorunen){
+  const A = S.ajan, dz = A.duzenle;
+  const inp = ajEl("input", "ajan-ad-in");
+  inp.type = "text"; inp.maxLength = 80; inp.value = dz.deger;
+  inp.setAttribute("aria-label", "Sohbet adı");
+  let bitti = false;
+  const kapat = () => { bitti = true; if (A.duzenle === dz) A.duzenle = null; ajanListeCiz(); };
+  const kaydet = async () => {
+    const ad = inp.value.trim();
+    if (!ad){ toast("Ad boş olamaz.", "bad"); inp.focus(); return; }
+    if (ad === dz.ilk){ kapat(); return; }
+    bitti = true;
+    const r = await api("/api/ajan/adlandir", {no: s.no, ad});
+    if (!r || !r.sohbet){
+      toast((r && r.hata) || "Ad değiştirilemedi.", "bad");
+      bitti = false; inp.focus();
+      return;
+    }
+    A.sohbetler = A.sohbetler.map(x => x.no === s.no ? r.sohbet : x);
+    if (A.duzenle === dz) A.duzenle = null;
+    ajanListeCiz();
+  };
+  inp.oninput = () => { dz.deger = inp.value; };
+  inp.onclick = e => e.stopPropagation();
+  inp.ondblclick = e => e.stopPropagation();
+  inp.onkeydown = e => {
+    e.stopPropagation();
+    if (e.key === "Enter"){ e.preventDefault(); kaydet(); }
+    else if (e.key === "Escape"){ e.preventDefault(); kapat(); }
+  };
+  inp.onblur = () => {
+    if (bitti) return;
+    const ad = inp.value.trim();
+    if (ad && ad !== dz.ilk) kaydet(); else kapat();
+  };
+  if (dz.odak){ dz.odak = false; setTimeout(() => { inp.focus(); inp.select(); }, 0); }
+  else setTimeout(() => inp.focus(), 0);
+  return inp;
 }
 function ajanAkisCiz(){
   const A = S.ajan, box = $("#ajanMsgs");

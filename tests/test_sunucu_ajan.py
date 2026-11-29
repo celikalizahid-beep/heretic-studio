@@ -73,6 +73,14 @@ class SahteAjan:
     def gonder(self, no, metin):
         self.cagrilar.append(("gonder", no, metin))
 
+    def yeniden_adlandir(self, no, ad):
+        self.cagrilar.append(("adlandir", no, ad))
+        if no != 1:
+            raise KeyError(no)
+        if not ad.strip():
+            raise ValueError("Ad 1-80 karakter olmalı")
+        return {"no": no, "ad": "Sohbet 1", "baslik": ad, "elle_ad": True}
+
 
 class _Sunucu(ThreadingHTTPServer):
     def handle_error(self, request, client_address):  # istemci bağlantı kapatma gürültüsü
@@ -137,6 +145,21 @@ class Guvenlik(SunucuTemel):
                             basliklar={"Content-Type": "text/plain"})
         self.assertEqual(kod, 415)
         self.assertEqual(sunucu.AJAN.cagrilar, [])
+
+    def test_adlandir_200_400_404_415(self):
+        kod, d = self.post("/api/ajan/adlandir", {"no": 1, "ad": "Yeni"})
+        self.assertEqual((kod, d["sohbet"]["baslik"]), (200, "Yeni"))
+        kod, d = self.post("/api/ajan/adlandir", {"no": 1, "ad": "  "})
+        self.assertEqual(kod, 400)
+        self.assertIn("80", d["hata"])
+        self.assertEqual(self.post("/api/ajan/adlandir", {"no": 1, "ad": 5})[0], 400)
+        self.assertEqual(self.post("/api/ajan/adlandir", {"no": "x", "ad": "a"})[0], 400)
+        self.assertEqual(self.post("/api/ajan/adlandir", {"no": 7, "ad": "a"})[0], 404)
+        n = len(sunucu.AJAN.cagrilar)
+        kod, _ = self.istek("POST", "/api/ajan/adlandir", ham=b'{"no":1,"ad":"x"}',
+                            basliklar={"Content-Type": "text/plain"})
+        self.assertEqual(kod, 415)
+        self.assertEqual(len(sunucu.AJAN.cagrilar), n)
 
     def test_yabanci_origin_403(self):
         kod, _ = self.istek("POST", "/api/ajan/durdur", {}, {"Origin": "http://evil.example"})

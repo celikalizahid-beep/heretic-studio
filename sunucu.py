@@ -1670,6 +1670,21 @@ class Handler(BaseHTTPRequestHandler):
             except RuntimeError as e:
                 m = str(e)
                 return self._json(409, {"hata": "Önceki tur sürüyor, bitmesini bekleyin." if m == "tur sürüyor" else m})
+        if path == "/api/ajan/adlandir":
+            try:
+                no = int(body.get("no"))
+            except (TypeError, ValueError):
+                return self._json(400, {"hata": "Sohbet numarası geçersiz."})
+            if not isinstance(body.get("ad"), str):
+                return self._json(400, {"hata": "Ad 1-80 karakter olmalı"})
+            try:
+                return self._json(200, {"ok": True, "sohbet": AJAN.yeniden_adlandir(no, body.get("ad"))})
+            except KeyError:
+                return self._json(404, {"hata": "Sohbet bulunamadı."})
+            except ValueError as e:
+                return self._json(400, {"hata": str(e) or "Ad 1-80 karakter olmalı"})
+            except RuntimeError as e:
+                return self._json(409, {"hata": str(e) or "Ad kaydedilemedi."})
         if path == "/api/ajan/izin":
             karar = body.get("karar")
             if karar not in ("kabul", "hep", "ret"):

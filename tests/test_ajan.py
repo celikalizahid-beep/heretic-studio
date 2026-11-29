@@ -800,5 +800,45 @@ class AjanTestleri(unittest.TestCase):
             self.y.atolye_istem(sid, "yap", zaman_asimi=5)
 
 
+    def test_yeniden_adlandir_kalici(self):
+        self.baslat()
+        rec = self.y.yeni()
+        son = self.y.yeniden_adlandir(rec["no"], "  Benim sohbet  ")
+        self.assertEqual((son["baslik"], son["elle_ad"], son["no"]), ("Benim sohbet", True, rec["no"]))
+        self.assertEqual(son["klasor"], rec["klasor"])
+        self.assertTrue(self.bul("ajan_sohbetler"))
+        y2 = ajan.AjanYoneticisi(self._yayinla)
+        self.addCleanup(y2.kapat)
+        y2.baslat(self.tmp, "http://127.0.0.1:1", "m", 4096, komut=[sys.executable, SAHTE])
+        s = y2.sohbetler()[0]
+        self.assertEqual((s["baslik"], s["elle_ad"]), ("Benim sohbet", True))
+
+    def test_yeniden_adlandir_gecersiz(self):
+        self.baslat()
+        rec = self.y.yeni()
+        for ad in ("", "   ", "x" * 81, "\x00\x07 \n", "\ud800"):
+            with self.assertRaises(ValueError, msg=repr(ad)):
+                self.y.yeniden_adlandir(rec["no"], ad)
+        with self.assertRaises(ValueError):
+            self.y.yeniden_adlandir(rec["no"], 5)
+        self.assertEqual(self.y.yeniden_adlandir(rec["no"], "x" * 80)["baslik"], "x" * 80)
+        with self.assertRaises(KeyError):
+            self.y.yeniden_adlandir(99, "a")
+
+    def test_yeniden_adlandir_kontrol_karakteri_atilir(self):
+        self.baslat()
+        rec = self.y.yeni()
+        self.assertEqual(self.y.yeniden_adlandir(rec["no"], "a\x00b\x1fc\x7fd\ud800e")["baslik"], "abcde")
+
+    def test_goose_basligi_elle_adi_ezmez(self):
+        u = lambda d: {"bildirim": {"sessionId": "s1", "update": d}}
+        self.baslat({"prompt": [u({"sessionUpdate": "session_info_update", "title": "Goose adı"})]})
+        rec = self.y.yeni()
+        self.y.yeniden_adlandir(rec["no"], "Benim ad")
+        self.y.gonder(rec["no"], "merhaba")
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_tur_bitti")))
+        self.assertEqual(self.y.sohbetler()[0]["baslik"], "Benim ad")
+
+
 if __name__ == "__main__":
     unittest.main()

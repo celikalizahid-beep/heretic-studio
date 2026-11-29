@@ -1784,6 +1784,11 @@ class AjanYoneticisi:
     ATOLYE_SHELL_NEDENI = "Atölye'de komut çalıştırılmaz; derlemeyi Atölye yapar"
     ATOLYE_KORUNAN_NEDENI = "Atölye'nin korunan dosyalarına yazma (.atolye, gradle/wrapper, gradlew)"
 
+    def atolye_dinleyici(self, cb) -> None:
+        """Atölye olaylarının ({"tip": "mesaj"|"arac"|"karar", "sid", ...}) gideceği callback'i ayarlar."""
+        with self._kilit:
+            self._atolye_cb = cb
+
     def atolye_oturumu(self, cwd: Path, onay_modu: bool = False) -> str:
         ist = self._istemci_al()
         cwd = Path(cwd).resolve()

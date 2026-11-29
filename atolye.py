@@ -1,5 +1,6 @@
 """Heretic Studio Atölye: Android araç denetimi ve şablon kopyalama."""
 import glob
+import json
 import os
 import re
 import collections
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Callable
 from xml.sax.saxutils import escape
@@ -412,3 +414,688 @@ def adb_yukle(arac: dict, apk: str) -> dict:
         return {"ok": False, "cikti": f"adb çalıştırılamadı: {e}"}
     cikti = (r.stdout + r.stderr).decode("utf-8", errors="replace").strip()
     return {"ok": r.returncode == 0 and "Success" in cikti, "cikti": cikti}
+
+
+# ------------------------------------------------ plan
+PLAN_ADIM_SINIRI = 8
+
+
+def _plan_dogrula(o):
+    if not isinstance(o, dict) or not isinstance(o.get("adimlar"), list):
+        return None
+    adimlar = []
+    for a in o["adimlar"]:
+        if not isinstance(a, dict):
+            continue
+        baslik = a.get("baslik")
+        if not isinstance(baslik, str) or not baslik.strip():
+            continue
+        aciklama = a.get("aciklama")
+        dosyalar = a.get("dosyalar")
+        adimlar.append({
+            "baslik": baslik.strip(),
+            "aciklama": aciklama if isinstance(aciklama, str) else "",
+            "dosyalar": [d for d in dosyalar if isinstance(d, str) and d.strip()] if isinstance(dosyalar, list) else [],
+        })
+        if len(adimlar) == PLAN_ADIM_SINIRI:
+            break
+    if not adimlar:
+        return None
+    plan = {"ad": o["ad"].strip() if isinstance(o.get("ad"), str) else "", "adimlar": adimlar}
+    if isinstance(o.get("paket"), str) and o["paket"].strip():
+        plan["paket"] = o["paket"].strip()
+    return plan
+
+
+def plan_ayristir(metin: str) -> "dict | None":
+    """Metindeki ilk geçerli plan JSON nesnesini bulur (``` blokları/öndeki metin dahil); adımlar 1–8."""
+    if not metin or not isinstance(metin, str):
+        return None
+    cozucu = json.JSONDecoder()
+    i = metin.find("{")
+    deneme = 0
+    while i != -1 and deneme < 500:
+        deneme += 1
+        try:
+            o, _ = cozucu.raw_decode(metin, i)
+        except ValueError:
+            o = None
+        plan = _plan_dogrula(o)
+        if plan is not None:
+            return plan
+        i = metin.find("{", i + 1)
+    return None
+
+
+# ------------------------------------------------ yönetici
+class _Durdu(Exception):
+    pass
+
+
+class _Hata(Exception):
+    pass
+
+
+_ATLA_DIZIN = {".gradle", "build", ".atolye", ".idea", ".git"}
+_ISTEM_DOSYA_SINIRI = 200_000   # bundan büyük dosyalar isteme konmaz
+_HATA_DOSYA = re.compile(r"((?:file:///)?(?:[A-Za-z]:)?[^\s:*?\"<>|]*\.(?:kt|kts|java|xml|gradle|properties))(?::\d+)")
+
+
+def _hata_yolu(ham: str) -> str:
+    """Derleme hatasındaki yol parçasını dosya yoluna çevirir (file:/// URI'leri çözülür)."""
+    if ham.startswith("file:///"):
+        return urllib.parse.unquote(ham[len("file:///"):])
+    return ham
+
+
+def _kisa_ad(tarif: str) -> str:
+    kelimeler = (tarif or "").split()[:4]
+    return " ".join(k[:1].upper() + k[1:] for k in kelimeler)[:40].strip() or "Uygulama"
+
+
+def _yaz_atomik(yol: Path, veri: dict) -> None:
+    yol.parent.mkdir(parents=True, exist_ok=True)
+    tmp = yol.with_name(yol.name + ".tmp")
+    tmp.write_text(json.dumps(veri, ensure_ascii=False, indent=1), encoding="utf-8")
+    for _ in range(5):
+        try:
+            os.replace(tmp, yol)
+            return
+        except PermissionError:   # Windows: okuyucu dosyayı açık tutuyor olabilir
+            time.sleep(0.05)
+    os.replace(tmp, yol)
+
+
+def _json_oku(yol: Path):
+    try:
+        o = json.loads(yol.read_text(encoding="utf-8"))
+        return o if isinstance(o, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+class _Tampon:
+    """Satırları biriktirir; `bosalt()` hepsini tek metin olarak döndürür."""
+
+    def __init__(self, ayirici: str):
+        self.ayirici = ayirici
+        self._kilit = threading.Lock()
+        self._parca = []
+
+    def ekle(self, metin: str) -> None:
+        with self._kilit:
+            self._parca.append(metin)
+
+    def bosalt(self) -> str:
+        with self._kilit:
+            p, self._parca = self._parca, []
+        return self.ayirici.join(p)
+
+
+class Atolye:
+    """Tarif → plan → adım adım kod → Gradle derleme → (hata varsa) düzeltme döngüsü."""
+
+    DENEME_SINIRI = 5
+    ISTEM_SINIRI = 12000
+    AJAN_ZAMAN_ASIMI = 1800
+    DERLEME_ZAMAN_ASIMI = 900
+    VARSAYILAN_DERLEME_SN = 120
+    VARSAYILAN_AJAN_SN = 60
+    GUNLUK_ARALIK = 0.1           # günlük olayları en çok 10/sn
+    GUNLUK_DOSYA_SINIRI = 1_000_000
+    KURALLAR = ("Only edit files inside this project; Kotlin + Jetpack Compose; package {paket}; "
+                "do not run shell commands (Atolye builds the app itself). "
+                "Do not touch gradlew*, gradle/wrapper or .atolye. Write complete, compilable files.")
+
+    def __init__(self, ajan, yayinla: Callable[[dict], None]):
+        self.ajan = ajan
+        self._yayinla_cb = yayinla
+        self._kilit = threading.RLock()
+        self._calisiyor = False
+        self._dur = threading.Event()
+        self._derleme = None
+        self._sidler = set()
+        self._son_derleme_sn = None
+        self._ajan_sureler = []
+        self._tampon = {"ajan": _Tampon(""), "derleme": _Tampon("\n")}
+        self._proje_yolu = None
+        self._d = self._bos_durum("")
+        self._baslangic = None
+        self._bitis = None
+        self._asama_bas = time.time()
+        self._bas = {}                # aşama adı -> başlangıç zamanı
+        try:
+            ajan.atolye_dinleyici(self._ajan_olayi)
+        except AttributeError:
+            pass
+
+    # ---- durum ----
+    @staticmethod
+    def _bos_durum(proje: str) -> dict:
+        return {"proje": proje, "asama": "bos", "adim": 0, "adim_sayisi": 0, "deneme": 0, "yuzde": 0,
+                "asamalar": [], "apk": None, "boyut": None, "hata": None, "tarif": "", "uygulama": "",
+                "paket": ""}
+
+    def calisiyor(self) -> bool:
+        with self._kilit:
+            return self._calisiyor
+
+    def durum(self) -> dict:
+        with self._kilit:
+            d = json.loads(json.dumps(self._d))
+            simdi = self._bitis or time.time()
+            d["gecen_sn"] = round(simdi - self._baslangic, 1) if self._baslangic else 0
+            d["kalan_sn"] = self._kalan() if self._calisiyor else 0
+        return d
+
+    def _kalan(self) -> int:
+        ort = (sum(self._ajan_sureler) / len(self._ajan_sureler)) if self._ajan_sureler else self.VARSAYILAN_AJAN_SN
+        derl = self._son_derleme_sn or self.VARSAYILAN_DERLEME_SN
+        gecen = time.time() - self._asama_bas
+        a = self._d["asama"]
+        if a == "plan":
+            k = ort * 4 - min(gecen, ort) + derl   # plan + tahmini 3 adım
+        elif a == "kod":
+            kalan_adim = self._d["adim_sayisi"] - self._d["adim"] + 1
+            k = ort * kalan_adim - min(gecen, ort) + derl
+        elif a == "duzeltme":
+            k = max(0.0, ort - gecen) + derl
+        elif a == "derleme":
+            k = max(0.0, derl - gecen)
+        else:
+            k = 0
+        return int(max(0, k))
+
+    def _yayinla(self, olay: dict) -> None:
+        try:
+            self._yayinla_cb(olay)
+        except Exception:  # noqa: BLE001 - yayın hatası akışı bozmasın
+            pass
+
+    def _kaydet(self) -> None:
+        with self._kilit:
+            yol = self._proje_yolu
+            veri = dict(json.loads(json.dumps(self._d)), guncelleme=time.time(),
+                        son_derleme_sn=self._son_derleme_sn)
+        if yol is None:
+            return
+        try:
+            _yaz_atomik(yol / ".atolye" / "durum.json", veri)
+        except OSError:
+            pass
+
+    def _durum_yayinla(self) -> None:
+        self._yayinla({"type": "atolye_durum", "durum": self.durum()})
+
+    def _yuzde(self, v: float) -> None:
+        with self._kilit:
+            self._d["yuzde"] = max(self._d["yuzde"], min(99, int(v)))
+
+    def _asama_basla(self, asama: str, ad: str, **alan) -> dict:
+        with self._kilit:
+            self._d["asama"] = asama
+            self._d.update(alan)
+            self._asama_bas = time.time()
+            giris = next((s for s in self._d["asamalar"] if s["ad"] == ad), None)
+            if giris is None:
+                giris = {"ad": ad, "durum": "bekliyor", "sure": None}
+                self._d["asamalar"].append(giris)
+            giris["durum"] = "suruyor"
+            self._bas[ad] = time.time()
+        self._yayinla({"type": "atolye_asama", "asama": asama, "ad": ad, "durum": "suruyor"})
+        self._kaydet()
+        self._durum_yayinla()
+        return giris
+
+    def _asama_bitir(self, giris: dict, durum: str) -> float:
+        with self._kilit:
+            sure = round(time.time() - self._bas.pop(giris["ad"], time.time()), 1)
+            giris["durum"], giris["sure"] = durum, sure
+        self._yayinla({"type": "atolye_asama", "asama": self._d["asama"], "ad": giris["ad"], "durum": durum})
+        return sure
+
+    def _asama_ekle(self, ad: str, **ek) -> None:
+        with self._kilit:
+            self._d["asamalar"].append(dict({"ad": ad, "durum": "bekliyor", "sure": None}, **ek))
+
+    # ---- günlük ----
+    def _gunluk(self, kaynak: str, metin: str) -> None:
+        self._tampon[kaynak].ekle(metin)
+
+    def _gunluk_bosalt(self) -> None:
+        for kaynak, t in self._tampon.items():
+            metin = t.bosalt()
+            if not metin:
+                continue
+            self._yayinla({"type": "atolye_gunluk", "kaynak": kaynak, "metin": metin})
+            self._gunluk_dosyaya(kaynak, metin)
+
+    def _gunluk_dosyaya(self, kaynak: str, metin: str) -> None:
+        yol = self._proje_yolu
+        if yol is None:
+            return
+        f = yol / ".atolye" / "gunluk.txt"
+        try:
+            if f.is_file() and f.stat().st_size > self.GUNLUK_DOSYA_SINIRI:
+                os.replace(f, f.with_name("gunluk.1.txt"))
+            with open(f, "a", encoding="utf-8") as h:
+                h.write(f"[{kaynak}] {metin}\n")
+        except OSError:
+            pass
+
+    def _gunluk_dongusu(self, bitti: threading.Event) -> None:
+        while not bitti.wait(self.GUNLUK_ARALIK):
+            self._gunluk_bosalt()
+        self._gunluk_bosalt()
+
+    def _ajan_olayi(self, olay: dict) -> None:
+        with self._kilit:
+            if olay.get("sid") not in self._sidler:
+                return
+        tip = olay.get("tip")
+        if tip == "mesaj":
+            self._gunluk("ajan", olay.get("metin") or "")
+            return
+        if tip == "arac" and olay.get("durum") == "pending":
+            self._gunluk("ajan", f"\n[araç] {olay.get('baslik') or olay.get('arac') or ''}\n")
+        elif tip == "karar":
+            self._gunluk("ajan", f"\n[karar] {olay.get('karar')} {olay.get('neden') or ''}\n")
+        self._yayinla(dict(olay, type="atolye_arac"))
+
+    # ---- genel API ----
+    def _basla(self, proje_yolu: Path, tarif: str, metin: str, onay_modu: bool, yeni: bool) -> None:
+        with self._kilit:
+            dur = self._dur   # _rezerve'de yaratıldı: arada gelen durdur() kaybolmaz
+            self._derleme = None
+            self._sidler = set()
+            self._ajan_sureler = []
+            self._bas = {}
+            self._proje_yolu = proje_yolu
+            self._d = self._bos_durum(proje_yolu.name)
+            self._d["tarif"] = tarif
+            self._baslangic, self._bitis = time.time(), None
+            eski = _json_oku(proje_yolu / ".atolye" / "durum.json") or {}
+            if isinstance(eski.get("son_derleme_sn"), (int, float)):
+                self._son_derleme_sn = eski["son_derleme_sn"]
+        threading.Thread(target=self._akis, args=(dur, proje_yolu, tarif, metin, onay_modu, yeni),
+                         daemon=True, name="atolye").start()
+
+    def _rezerve(self) -> None:
+        with self._kilit:
+            if self._calisiyor:
+                raise RuntimeError("Atölye çalışıyor")
+            try:
+                sohbet = bool(self.ajan.tur_suruyor())
+            except Exception:  # noqa: BLE001
+                sohbet = False
+            if sohbet:
+                raise RuntimeError("Ajan turu sürüyor; bitmesini bekleyin")
+            self._calisiyor = True
+            self._dur = threading.Event()
+
+    def yeni(self, klasor: Path, tarif: str, onay_modu: bool) -> str:
+        tarif = (tarif or "").strip()
+        if not tarif:
+            raise ValueError("Uygulama tarifi boş")
+        self._rezerve()
+        try:
+            uyg = _kisa_ad(tarif)
+            proje = sablon_kopyala(projeler_dizini(Path(klasor)), guvenli_ad(uyg), uyg)
+            self._basla(proje, tarif, tarif, onay_modu, True)
+        except BaseException:
+            with self._kilit:
+                self._calisiyor = False
+            raise
+        return proje.name
+
+    def _proje_bul(self, klasor: Path, proje: str) -> Path:
+        if not proje or not isinstance(proje, str) or proje in (".", "..") or Path(proje).name != proje \
+                or "/" in proje or "\\" in proje or ":" in proje:
+            raise ValueError("Geçersiz proje adı")
+        yol = Path(klasor) / "Projeler" / proje
+        if not (yol / "gradlew.bat").is_file():
+            raise ValueError("Proje bulunamadı: " + proje)
+        return yol
+
+    def istek(self, klasor: Path, proje: str, metin: str, onay_modu: bool) -> None:
+        with self._kilit:
+            if self._calisiyor:
+                raise RuntimeError("Atölye çalışıyor")
+        yol = self._proje_bul(klasor, proje)
+        metin = (metin or "").strip()
+        if not metin:
+            raise ValueError("İstek metni boş")
+        self._rezerve()
+        try:
+            eski = _json_oku(yol / ".atolye" / "durum.json") or {}
+            self._basla(yol, str(eski.get("tarif") or ""), metin, onay_modu, False)
+        except BaseException:
+            with self._kilit:
+                self._calisiyor = False
+            raise
+
+    def durdur(self) -> None:
+        with self._kilit:
+            if not self._calisiyor:
+                return
+            self._dur.set()
+            d = self._derleme
+        if d is not None:
+            d.durdur()
+
+    def projeler(self, klasor: Path) -> list:
+        kok = Path(klasor) / "Projeler"
+        try:
+            klasorler = [p for p in kok.iterdir() if p.is_dir()]
+        except OSError:
+            return []
+        liste = []
+        for p in klasorler:
+            d = _json_oku(p / ".atolye" / "durum.json")
+            try:
+                mtime = p.stat().st_mtime
+            except OSError:
+                mtime = 0
+            if d is None:
+                liste.append({"ad": p.name, "asama": "bilinmiyor", "yuzde": 0, "apk": None, "boyut": None,
+                              "tarif": "", "uygulama": "", "guncelleme": mtime})
+                continue
+            g = d.get("guncelleme")
+            liste.append({"ad": p.name, "asama": str(d.get("asama") or "bilinmiyor"),
+                          "yuzde": d.get("yuzde") if isinstance(d.get("yuzde"), int) else 0,
+                          "apk": d.get("apk") if isinstance(d.get("apk"), str) else None,
+                          "boyut": d.get("boyut") if isinstance(d.get("boyut"), int) else None,
+                          "tarif": str(d.get("tarif") or ""), "uygulama": str(d.get("uygulama") or ""),
+                          "guncelleme": g if isinstance(g, (int, float)) else mtime})
+        liste.sort(key=lambda x: x["guncelleme"], reverse=True)
+        return liste
+
+    # ---- yardımcılar ----
+    def _dur_kontrol(self, dur: threading.Event) -> None:
+        if dur.is_set():
+            raise _Durdu()
+
+    @staticmethod
+    def _paket(proje: Path) -> str:
+        try:
+            m = re.search(r'namespace\s*=\s*"([^"]+)"',
+                          (proje / "app" / "build.gradle.kts").read_text(encoding="utf-8", errors="replace"))
+            if m:
+                return m.group(1)
+        except OSError:
+            pass
+        return "com.heretic.app"
+
+    @staticmethod
+    def _dosya_listesi(proje: Path, sinir: int = 200) -> list:
+        sonuc = []
+        for kok, dizinler, dosyalar in os.walk(proje):
+            rel = Path(kok).relative_to(proje)
+            dizinler[:] = sorted(d for d in dizinler if d not in _ATLA_DIZIN
+                                 and not (rel == Path("gradle") and d == "wrapper"))
+            for f in sorted(dosyalar):
+                if f.endswith(".tmp") or f.startswith("gradlew") or f == "local.properties":
+                    continue
+                sonuc.append((rel / f).as_posix())
+                if len(sonuc) >= sinir:
+                    return sonuc
+        return sonuc
+
+    @staticmethod
+    def _proje_ici(proje: Path, yol: str) -> "str | None":
+        """`yol` proje içindeyse proje köküne göre göreli yolu (posix) döndürür."""
+        try:
+            kok = proje.resolve()
+            p = Path(yol.strip().strip('"\''))
+            p = (p if p.is_absolute() else kok / p).resolve()
+            a, b = os.path.normcase(str(kok)), os.path.normcase(str(p))
+            if os.path.commonpath([a, b]) != a or a == b:
+                return None
+            rel = Path(os.path.relpath(str(p), str(kok)))
+        except (OSError, ValueError):
+            return None
+        if rel.parts and rel.parts[0] in (".atolye", ".gradle", "build"):
+            return None
+        return rel.as_posix()
+
+    def _dosya_icerigi(self, proje: Path, rel: str) -> "str | None":
+        f = proje / rel
+        try:
+            if not f.is_file() or f.stat().st_size > _ISTEM_DOSYA_SINIRI:
+                return None
+            ham = f.read_bytes()
+        except OSError:
+            return None
+        if b"\x00" in ham[:4096]:
+            return None
+        try:
+            return ham.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+
+    def _istem(self, bas: str, proje: Path, dosyalar: list) -> str:
+        """`bas` + dosya içerikleri; toplam ≤ ISTEM_SINIRI (önce dosya içerikleri kırpılır)."""
+        sinir = self.ISTEM_SINIRI
+        if len(bas) > sinir - 500:
+            bas = bas[:sinir - 520] + "\n...[truncated]\n"
+        parcalar, kalan, gorulen = [bas], sinir - len(bas), set()
+        for ham in dosyalar:
+            rel = self._proje_ici(proje, ham)
+            if rel is None or rel in gorulen:
+                continue
+            gorulen.add(rel)
+            icerik = self._dosya_icerigi(proje, rel)
+            if icerik is None:
+                if (proje / rel).exists():
+                    continue   # ikili / çok büyük dosya
+                ek = f"\n--- {rel} (new file) ---\n"
+                if len(ek) > kalan:
+                    break
+                parcalar.append(ek)
+                kalan -= len(ek)
+                continue
+            bas_s, son_s = f"\n--- {rel} ---\n", "\n--- end ---\n"
+            yer = kalan - len(bas_s) - len(son_s)
+            if yer < 200:
+                break
+            if len(icerik) > yer:
+                icerik = icerik[:yer - 20] + "\n...[truncated]"
+            ek = bas_s + icerik + son_s
+            parcalar.append(ek)
+            kalan -= len(ek)
+        return "".join(parcalar)[:sinir]
+
+    @staticmethod
+    def _plan_ozeti(plan: dict, sinir: int = 3000) -> str:
+        satirlar = [f"{i}. {a['baslik']}: {a['aciklama']}" for i, a in enumerate(plan["adimlar"], 1)]
+        return "\n".join(satirlar)[:sinir]
+
+    def _ajan_turu(self, dur: threading.Event, cwd: Path, onay: bool, istemler: list) -> list:
+        """Yeni oturum açar, istemleri sırayla gönderir (callable ise önceki yanıtla çağrılır), kapatır."""
+        self._dur_kontrol(dur)
+        try:
+            sid = self.ajan.atolye_oturumu(cwd, onay_modu=onay)
+        except RuntimeError as e:
+            raise _Hata("Ajan (Goose) bağlı değil; önce Ajan sekmesinden başlatın. (" + str(e) + ")")
+        with self._kilit:
+            self._sidler.add(sid)
+        yanitlar = []
+        try:
+            for ist in istemler:
+                if callable(ist):
+                    ist = ist(yanitlar)
+                    if ist is None:
+                        break
+                self._dur_kontrol(dur)
+                try:
+                    r = self.ajan.atolye_istem(sid, ist, zaman_asimi=self.AJAN_ZAMAN_ASIMI, durdur=dur)
+                except RuntimeError as e:
+                    if "tur sürüyor" in str(e):
+                        raise _Hata("Ajan sekmesinde bir tur sürüyor; bitince tekrar deneyin.")
+                    raise _Hata("Ajan hatası: " + str(e))
+                self._gunluk("ajan", "\n")
+                self._dur_kontrol(dur)
+                if r.get("hata"):
+                    raise _Hata("Ajan hatası: " + str(r["hata"]))
+                yanitlar.append(r)
+        finally:
+            try:
+                self.ajan.atolye_kapat(sid)
+            except Exception:  # noqa: BLE001
+                pass
+        return yanitlar
+
+    # ---- akış ----
+    def _akis(self, dur, proje: Path, tarif: str, metin: str, onay: bool, yeni: bool) -> None:
+        gunluk_bitti = threading.Event()
+        threading.Thread(target=self._gunluk_dongusu, args=(gunluk_bitti,), daemon=True).start()
+        sonuc = {"ok": False, "apk": None, "boyut": None, "hata": None}
+        son = "hata"
+        try:
+            self._akis_ic(dur, proje, tarif, metin, onay, yeni, sonuc)
+            son = "bitti"
+        except _Durdu:
+            son, sonuc["hata"] = "durdu", "Durduruldu"
+        except _Hata as e:
+            sonuc["hata"] = str(e)
+        except Exception as e:  # noqa: BLE001
+            sonuc["hata"] = f"Beklenmeyen hata: {e}"
+        finally:
+            with self._kilit:
+                self._derleme = None
+                for s in self._d["asamalar"]:
+                    if s["durum"] == "suruyor":
+                        s["durum"] = "durdu" if son == "durdu" else "hata"
+                        s["sure"] = round(time.time() - self._bas.pop(s["ad"], time.time()), 1)
+                self._bas = {}
+                self._d["asama"] = son
+                self._d["hata"] = sonuc["hata"]
+                if son == "bitti":
+                    self._d["yuzde"] = 100
+                    self._d["apk"], self._d["boyut"] = sonuc["apk"], sonuc["boyut"]
+                self._bitis = time.time()
+                self._sidler = set()
+            gunluk_bitti.set()
+            self._gunluk_bosalt()
+            self._kaydet()
+            self._yayinla({"type": "atolye_asama", "asama": son, "ad": son, "durum": son})
+            with self._kilit:
+                self._calisiyor = False
+            self._durum_yayinla()
+            self._yayinla({"type": "atolye_sonuc", "proje": proje.name, "ok": son == "bitti",
+                           "apk": sonuc["apk"], "boyut": sonuc["boyut"], "hata": sonuc["hata"]})
+
+    def _akis_ic(self, dur, proje: Path, tarif: str, metin: str, onay: bool, yeni: bool, sonuc: dict) -> None:
+        arac = android_arac_durumu()
+        if not arac.get("hazir"):
+            raise _Hata("Android araçları eksik: " + ", ".join(arac.get("eksikler") or ["bilinmiyor"]))
+        self._dur_kontrol(dur)
+        paket = self._paket(proje)
+        with self._kilit:
+            self._d["paket"] = paket
+        kurallar = self.KURALLAR.format(paket=paket)
+
+        # 1) plan
+        giris = self._asama_basla("plan", "plan")
+        liste = "\n".join(self._dosya_listesi(proje))
+        sema = ('{"ad": "<short app name>", "paket": "%s", "adimlar": [{"baslik": "<step title>", '
+                '"aciklama": "<what to do>", "dosyalar": ["<path relative to project root>"]}]}' % paket)
+        if yeni:
+            gorev = f"Plan a new Android app.\nApp description (user's words):\n{tarif[:3000]}\n"
+        else:
+            gorev = (f"Plan a change to an existing Android app.\nApp description: {tarif[:1500]}\n"
+                     f"Change request (user's words):\n{metin[:3000]}\n")
+        plan_istemi = self._istem(
+            f"You are the planner for an Android app project (Kotlin + Jetpack Compose, single module "
+            f"'app', package {paket}).\n{gorev}\nProject files:\n{liste[:4000]}\n\n"
+            f"Break the work into 1-{PLAN_ADIM_SINIRI} small steps; each step lists the files it will create "
+            f"or edit. Rules for the coders: {kurallar}\n"
+            f"Do not edit any files yourself and do not run commands. Reply with ONLY a JSON object of this "
+            f"form and nothing else:\n{sema}\n", proje, [])
+        tekrar = ("Your previous reply was not valid JSON. Reply with ONLY a valid JSON object of this form, "
+                  "no other text:\n" + sema)
+        yanitlar = self._ajan_turu(dur, proje, onay, [
+            plan_istemi,
+            lambda y: None if plan_ayristir(y[-1].get("metin") or "") else tekrar])
+        plan = None
+        for r in yanitlar:
+            plan = plan or plan_ayristir(r.get("metin") or "")
+        if plan is None:
+            ana = f"app/src/main/java/{paket.replace('.', '/')}/MainActivity.kt"
+            plan = {"ad": _kisa_ad(tarif), "adimlar": [{
+                "baslik": "Uygulamayı yaz" if yeni else "İsteği uygula",
+                "aciklama": tarif if yeni else metin, "dosyalar": [ana]}]}
+            self._gunluk("ajan", "\n[plan] JSON plan alınamadı; tek adımlı plan kullanılıyor.\n")
+        self._ajan_sureler.append(self._asama_bitir(giris, "bitti"))
+        n = len(plan["adimlar"])
+        with self._kilit:
+            self._d["adim_sayisi"] = n
+            self._d["uygulama"] = plan.get("ad") or self._d["uygulama"] or _kisa_ad(tarif)
+        for i, a in enumerate(plan["adimlar"], 1):
+            self._asama_ekle(f"kod:{i}", baslik=a["baslik"])
+        self._asama_ekle("derleme:1")
+        self._yuzde(10)
+        ozet = self._plan_ozeti(plan)
+        baglam = (f"App description: {tarif[:2000]}\n" if tarif else "") + \
+                 (f"Change request: {metin[:2000]}\n" if not yeni else "")
+
+        # 2) kod adımları
+        for i, a in enumerate(plan["adimlar"], 1):
+            giris = self._asama_basla("kod", f"kod:{i}", adim=i)
+            istem = self._istem(
+                f"You are implementing step {i}/{n} of an Android app plan.\nRules: {kurallar}\n"
+                f"{baglam}\nPlan summary:\n{ozet}\n\nCurrent step {i}: {a['baslik']}\n{a['aciklama'][:2000]}\n"
+                f"\nEdit the project files directly with your file tools. Files for this step "
+                f"(current contents):\n", proje, a["dosyalar"])
+            self._ajan_turu(dur, proje, onay, [istem])
+            self._ajan_sureler.append(self._asama_bitir(giris, "bitti"))
+            self._yuzde(10 + 50 * i / n)
+
+        # 3) derleme / düzeltme döngüsü
+        with self._kilit:
+            self._d["adim"] = 0
+        for deneme in range(1, self.DENEME_SINIRI + 1):
+            giris = self._asama_basla("derleme", f"derleme:{deneme}", deneme=deneme)
+            self._yuzde(60 + 30 * (deneme - 1) / self.DENEME_SINIRI)
+            d = Derleme(proje, arac, lambda s: self._gunluk("derleme", s))
+            with self._kilit:
+                self._dur_kontrol(dur)
+                self._derleme = d
+            r = d.calistir(zaman_asimi=self.DERLEME_ZAMAN_ASIMI)
+            with self._kilit:
+                self._derleme = None
+            self._dur_kontrol(dur)
+            if r["ok"] and r["apk"]:
+                with self._kilit:
+                    self._son_derleme_sn = r["sure"]
+                self._asama_bitir(giris, "bitti")
+                self._yuzde(90)
+                sonuc["ok"], sonuc["apk"] = True, r["apk"]
+                try:
+                    sonuc["boyut"] = Path(r["apk"]).stat().st_size
+                except OSError:
+                    sonuc["boyut"] = None
+                return
+            self._asama_bitir(giris, "hata")
+            hata = hata_ozeti(r["cikti_son"])
+            if r["zaman_asimi"]:
+                hata = f"Derleme zaman aşımına uğradı ({self.DERLEME_ZAMAN_ASIMI} sn).\n" + hata
+            elif r["ok"]:
+                hata = "Derleme başarılı ama APK bulunamadı (app/build/outputs/apk/debug)."
+            if not hata.strip():
+                hata = (r["cikti_son"] or "Derleme başarısız (çıktı yok)")[-4000:]
+            if deneme == self.DENEME_SINIRI:
+                raise _Hata(f"{self.DENEME_SINIRI} derleme denemesi başarısız oldu. Son hata:\n{hata}")
+            # düzeltme
+            self._asama_ekle(f"duzeltme:{deneme}")
+            self._asama_ekle(f"derleme:{deneme + 1}")
+            giris = self._asama_basla("duzeltme", f"duzeltme:{deneme}")
+            dosyalar = [_hata_yolu(m.group(1)) for m in _HATA_DOSYA.finditer(hata)]
+            istem = self._istem(
+                f"The Gradle build of this Android app failed (attempt {deneme}/{self.DENEME_SINIRI}). "
+                f"Fix the errors by editing the project files.\nRules: {kurallar}\n{baglam}\n"
+                f"Plan summary:\n{ozet[:2000]}\n\nBuild errors:\n{hata}\n\nRelevant files (current contents):\n",
+                proje, dosyalar)
+            self._ajan_turu(dur, proje, onay, [istem])
+            self._ajan_sureler.append(self._asama_bitir(giris, "bitti"))
+            self._yuzde(60 + 30 * deneme / self.DENEME_SINIRI)

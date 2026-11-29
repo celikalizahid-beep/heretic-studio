@@ -6,6 +6,9 @@ SAHTE_SENARYO (JSON, isteğe bağlı) ile davranış eklenebilir:
                            | {"iptal_bekle": true}  (session/cancel gelene dek bekler, sonra
                              stopReason "cancelled" ile turu bitirir; "gecikme": sn ile
                              iptalden sonra bir süre yanıt vermez)
+"promptlar": [[adım, ...], ...]  n. session/prompt n. listeyi çalıştırır (sonuncusu tekrar
+                           eder); verilirse "prompt"un yerine geçer. "bildirim"/"izin" params'ında
+                           sessionId yoksa o anki prompt'un sessionId'si kullanılır.
 Varsayılan prompt senaryosu: bir session/update + bir session/request_permission.
 "yukle": session/load sırasında yanıttan önce gönderilen session/update params listesi.
 Prompt yanıtında "secilen" = seçilen optionId (iptalde "cancelled"); sonuncu izin cevabı.
@@ -28,6 +31,7 @@ SENARYO = json.loads(os.environ.get("SAHTE_SENARYO") or "null") or VARSAYILAN
 
 
 OTURUM = [0]
+PROMPT_NO = [0]
 
 
 def yaz(o):
@@ -40,14 +44,29 @@ def oku():
     return json.loads(satir) if satir else None
 
 
-def prompt_calistir(istek_id):
+def _adimlar():
+    liste = SENARYO.get("promptlar")
+    if not liste:
+        return SENARYO.get("prompt", [])
+    n = PROMPT_NO[0]
+    PROMPT_NO[0] += 1
+    return liste[min(n, len(liste) - 1)]
+
+
+def _sid_doldur(params, sid):
+    if "sessionId" not in params:
+        params = dict(params, sessionId=sid)
+    return params
+
+
+def prompt_calistir(istek_id, sid=None):
     secilen = None
-    for adim in SENARYO.get("prompt", []):
+    for adim in _adimlar():
         if "bildirim" in adim:
-            yaz({"jsonrpc": "2.0", "method": "session/update", "params": adim["bildirim"]})
+            yaz({"jsonrpc": "2.0", "method": "session/update", "params": _sid_doldur(adim["bildirim"], sid)})
         elif "izin" in adim:
             yaz({"jsonrpc": "2.0", "id": "izin-uuid-1", "method": "session/request_permission",
-                 "params": adim["izin"]})
+                 "params": _sid_doldur(adim["izin"], sid)})
             if adim.get("bekleme") is False:
                 continue
             while True:
@@ -95,7 +114,7 @@ def main():
                 yaz({"jsonrpc": "2.0", "method": "session/update", "params": p})
             yaz({"jsonrpc": "2.0", "id": i, "result": {}})
         elif yontem == "session/prompt":
-            prompt_calistir(i)
+            prompt_calistir(i, (m.get("params") or {}).get("sessionId"))
         elif yontem == "exit":
             sys.stderr.write("sahte ajan cikiyor\n")
             sys.stderr.flush()

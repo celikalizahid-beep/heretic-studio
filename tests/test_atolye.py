@@ -1,5 +1,8 @@
+import json
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -7,7 +10,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import ajan
 import atolye
+
+SAHTE = str(Path(__file__).with_name("sahte_acp.py"))
 
 
 class GuvenliAdTesti(unittest.TestCase):
@@ -319,6 +325,377 @@ class AdbTesti(unittest.TestCase):
             self.assertIn("Success", r["cikti"])
             bat.write_bytes(b"@echo off\r\necho Failure [INSTALL_FAILED]\r\nexit /b 1\r\n")
             self.assertFalse(atolye.adb_yukle({"adb": str(bat)}, "x.apk")["ok"])
+
+class PlanAyristirTesti(unittest.TestCase):
+    PLAN = {"ad": "Sayac", "paket": "com.heretic.sayac",
+            "adimlar": [{"baslik": "Arayuz", "aciklama": "butonlar", "dosyalar": ["a.kt"]},
+                        {"baslik": "Tema", "aciklama": "koyu", "dosyalar": []}]}
+
+    def test_duz_json(self):
+        p = atolye.plan_ayristir(json.dumps(self.PLAN))
+        self.assertEqual(p["ad"], "Sayac")
+        self.assertEqual(p["paket"], "com.heretic.sayac")
+        self.assertEqual([a["baslik"] for a in p["adimlar"]], ["Arayuz", "Tema"])
+        self.assertEqual(p["adimlar"][0]["dosyalar"], ["a.kt"])
+
+    def test_aciklama_ve_kod_blogu(self):
+        metin = "Tamam, plan {şöyle}:\n```json\n" + json.dumps(self.PLAN, indent=2) + "\n```\nBaşka bir şey?"
+        p = atolye.plan_ayristir(metin)
+        self.assertIsNotNone(p)
+        self.assertEqual(len(p["adimlar"]), 2)
+
+    def test_bozuk(self):
+        self.assertIsNone(atolye.plan_ayristir("bu bir plan değil"))
+        self.assertIsNone(atolye.plan_ayristir('{"ad": "x", "adimlar": [}'))
+        self.assertIsNone(atolye.plan_ayristir('{"ad": "x", "adimlar": []}'))
+        self.assertIsNone(atolye.plan_ayristir('{"ad": "x"}'))
+        self.assertIsNone(atolye.plan_ayristir(""))
+        self.assertIsNone(atolye.plan_ayristir(None))
+
+    def test_eksik_alanlar_tamamlanir(self):
+        p = atolye.plan_ayristir('{"ad": "x", "adimlar": [{"baslik": "b"}, {"aciklama": "basliksiz"}, 5]}')
+        self.assertEqual(p["adimlar"], [{"baslik": "b", "aciklama": "", "dosyalar": []}])
+
+    def test_adim_siniri(self):
+        plan = {"ad": "x", "adimlar": [{"baslik": f"a{i}", "aciklama": "", "dosyalar": []} for i in range(12)]}
+        p = atolye.plan_ayristir(json.dumps(plan))
+        self.assertEqual(len(p["adimlar"]), 8)
+        self.assertEqual(p["adimlar"][-1]["baslik"], "a7")
+
+
+def u(metin):
+    return {"bildirim": {"update": {"sessionUpdate": "agent_message_chunk",
+                                    "content": {"type": "text", "text": metin}}}}
+
+
+def ping_sayisi(boyut):
+    return DerlemeTesti._ping_var(boyut)
+
+
+HATA_SATIRI = "e: file:///C:/x/app/src/main/java/com/heretic/x/MainActivity.kt:12:5 Unresolved reference: foo"
+BASARI = [r"if not exist app\build\outputs\apk\debug mkdir app\build\outputs\apk\debug",
+          r"echo apkapkapk> app\build\outputs\apk\debug\app-debug.apk",
+          "echo BUILD SUCCESSFUL", "exit /b 0"]
+HATA = ["echo > Task :app:compileDebugKotlin FAILED", "echo " + HATA_SATIRI,
+        "echo FAILURE: Build failed with an exception.", "exit /b 1"]
+
+
+class AtolyeAkisTesti(unittest.TestCase):
+    PLAN = {"ad": "Sayac", "adimlar": [
+        {"baslik": "Arayuz", "aciklama": "arti eksi butonlari",
+         "dosyalar": ["app/src/main/java/com/heretic/sayac/MainActivity.kt"]},
+        {"baslik": "Tema", "aciklama": "koyu tema", "dosyalar": ["app/src/main/res/values/strings.xml"]}]}
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="atolye_"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        eski_kural = ajan.AjanYoneticisi.KURALLAR_YOLU
+        ajan.AjanYoneticisi.KURALLAR_YOLU = self.tmp / "ajan-kurallar.json"
+        self.addCleanup(setattr, ajan.AjanYoneticisi, "KURALLAR_YOLU", eski_kural)
+        eski_env = os.environ.get("SAHTE_SENARYO")
+        self.addCleanup(lambda: os.environ.__setitem__("SAHTE_SENARYO", eski_env) if eski_env is not None
+                        else os.environ.pop("SAHTE_SENARYO", None))
+        self.kilit = threading.Lock()
+        self.olaylar = []
+        self.istemler = []
+        self.y = ajan.AjanYoneticisi(lambda o: None)
+        self.addCleanup(self.y.kapat)
+        gercek = self.y.atolye_istem
+
+        def kayitli(sid, metin, *a, **k):
+            with self.kilit:
+                self.istemler.append(metin)
+            return gercek(sid, metin, *a, **k)
+        self.y.atolye_istem = kayitli
+        self.a = atolye.Atolye(self.y, self._yayinla)
+        self.addCleanup(self._kapat)
+        self.arac = {"jdk": None, "sdk": None, "adb": None, "hazir": True, "eksikler": []}
+        p = mock.patch.object(atolye, "android_arac_durumu", side_effect=lambda: dict(self.arac))
+        p.start()
+        self.addCleanup(p.stop)
+        self.bat = self.tmp / "sahte_gradlew.bat"
+        self.gradlew(*BASARI)
+        for ad, deger in (("_komut", lambda d: [str(self.bat)]), ("_gradle_durdur", lambda d: None)):
+            p = mock.patch.object(atolye.Derleme, ad, deger)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _kapat(self):
+        self.a.durdur()
+        self.bekle(lambda: not self.a.calisiyor(), 30)
+
+    def _yayinla(self, o):
+        with self.kilit:
+            self.olaylar.append(o)
+
+    def bul(self, tur):
+        with self.kilit:
+            return [o for o in self.olaylar if o.get("type") == tur]
+
+    @staticmethod
+    def bekle(kosul, sn=30):
+        son = time.time() + sn
+        while time.time() < son:
+            if kosul():
+                return True
+            time.sleep(0.02)
+        return False
+
+    def gradlew(self, *satirlar):
+        self.bat.write_bytes(("@echo off\r\n" + "\r\n".join(satirlar) + "\r\n").encode("ascii"))
+
+    def baslat(self, promptlar):
+        os.environ["SAHTE_SENARYO"] = json.dumps({"promptlar": promptlar})
+        self.y.baslat(self.tmp, "http://127.0.0.1:1", "m", 4096, komut=[sys.executable, SAHTE])
+
+    def plan_cevabi(self, plan=None):
+        return [u("Plan hazır:\n```json\n"), u(json.dumps(plan or self.PLAN)), u("\n```\n")]
+
+    def calistir(self, tarif="Sayac", sn=60):
+        ad = self.a.yeni(self.tmp, tarif, False)
+        self.assertTrue(self.bekle(lambda: not self.a.calisiyor(), sn), self.a.durum())
+        return ad, self.tmp / "Projeler" / ad
+
+    def test_basarili_akis(self):
+        self.baslat([self.plan_cevabi(), [u("adim tamam")]])
+        ad, proje = self.calistir()
+        d = self.a.durum()
+        self.assertEqual(d["asama"], "bitti", d)
+        self.assertEqual(d["yuzde"], 100)
+        self.assertEqual(d["proje"], ad)
+        self.assertEqual(d["adim_sayisi"], 2)
+        self.assertEqual(d["deneme"], 1)
+        self.assertTrue(d["apk"].endswith("app-debug.apk"))
+        self.assertIsNone(d["hata"])
+        self.assertEqual(len(self.istemler), 3)   # plan + 2 kod
+        sonuc = self.bul("atolye_sonuc")
+        self.assertEqual(len(sonuc), 1)
+        self.assertTrue(sonuc[0]["ok"])
+        self.assertEqual(sonuc[0]["boyut"], Path(d["apk"]).stat().st_size)
+        self.assertGreater(sonuc[0]["boyut"], 0)
+        dj = json.loads((proje / ".atolye" / "durum.json").read_text(encoding="utf-8"))
+        self.assertEqual(dj["asama"], "bitti")
+        self.assertEqual(dj["apk"], d["apk"])
+        self.assertTrue(all(s["durum"] == "bitti" for s in d["asamalar"]), d["asamalar"])
+        self.assertEqual([s["ad"] for s in d["asamalar"]], ["plan", "kod:1", "kod:2", "derleme:1"])
+        yuzdeler = [o["durum"]["yuzde"] for o in self.bul("atolye_durum")]
+        self.assertEqual(yuzdeler, sorted(yuzdeler))
+        self.assertNotIn(100, yuzdeler[:-1])
+        self.assertTrue(any(o["asama"] == "derleme" for o in self.bul("atolye_asama")))
+        self.assertTrue(any(o["kaynak"] == "ajan" and "adim tamam" in o["metin"] for o in self.bul("atolye_gunluk")))
+        self.assertTrue(any(o["kaynak"] == "derleme" and "BUILD SUCCESSFUL" in o["metin"]
+                            for o in self.bul("atolye_gunluk")))
+        self.assertEqual(self.y._atolye, {})   # bütün oturumlar kapandı
+        # kodlayıcı istemi kuralları ve paket adını içerir
+        kod = self.istemler[1]
+        self.assertIn("Only edit files inside this project", kod)
+        self.assertIn("do not run shell commands", kod)
+        self.assertIn("com.heretic.", kod)
+        self.assertIn("arti eksi butonlari", kod)
+        self.assertIn("Tema", kod)   # plan özeti
+        self.assertIn("class MainActivity", kod)   # ilgili dosyanın içeriği
+        self.assertTrue((proje / ".atolye" / "gunluk.txt").is_file())
+
+    def test_ilk_derleme_hatali_ikinci_basarili(self):
+        sayac = self.tmp / "sayac.txt"
+        self.gradlew(f'if exist "{sayac}" goto ok', f'echo 1> "{sayac}"', *HATA, ":ok", *BASARI)
+        self.baslat([self.plan_cevabi(), [u("tamam")]])
+        self.calistir()
+        d = self.a.durum()
+        self.assertEqual(d["asama"], "bitti", d)
+        self.assertEqual(d["deneme"], 2)
+        self.assertEqual(len(self.istemler), 4)   # plan + 2 kod + 1 düzeltme
+        self.assertIn("Unresolved reference: foo", self.istemler[3])
+        self.assertIn("MainActivity.kt:12:5", self.istemler[3])
+        self.assertEqual([s["ad"] for s in d["asamalar"]][-3:], ["derleme:1", "duzeltme:1", "derleme:2"])
+        self.assertEqual(d["asamalar"][-3]["durum"], "hata")
+        yuzdeler = [o["durum"]["yuzde"] for o in self.bul("atolye_durum")]
+        self.assertEqual(yuzdeler, sorted(yuzdeler))
+        self.assertEqual(yuzdeler[-1], 100)
+
+    def test_hep_hatali_bes_denemede_biter(self):
+        self.gradlew(*HATA)
+        self.baslat([self.plan_cevabi(), [u("tamam")]])
+        self.calistir(sn=90)
+        d = self.a.durum()
+        self.assertEqual(d["asama"], "hata", d)
+        self.assertEqual(d["deneme"], 5)
+        self.assertLess(d["yuzde"], 100)
+        self.assertIn("Unresolved reference", d["hata"])
+        self.assertEqual(len(self.istemler), 3 + 4)   # 4 düzeltme turu
+        self.assertEqual(sum(1 for s in d["asamalar"] if s["ad"].startswith("derleme")), 5)
+        sonuc = self.bul("atolye_sonuc")
+        self.assertEqual(len(sonuc), 1)
+        self.assertFalse(sonuc[0]["ok"])
+        yuzdeler = [o["durum"]["yuzde"] for o in self.bul("atolye_durum")]
+        self.assertEqual(yuzdeler, sorted(yuzdeler))
+        self.assertEqual(self.y._atolye, {})
+
+    def test_durdur_derleme_sirasinda(self):
+        self.gradlew("echo basla", "ping -n 30 -l 1311 127.0.0.1 >nul", "echo bitti")
+        self.baslat([self.plan_cevabi(), [u("tamam")]])
+        self.a.yeni(self.tmp, "sayaç", False)
+        self.assertTrue(self.bekle(lambda: self.a.durum()["asama"] == "derleme"))
+        self.assertTrue(self.bekle(lambda: ping_sayisi(1311) == 1, 15))
+        t0 = time.time()
+        self.a.durdur()
+        self.assertTrue(self.bekle(lambda: not self.a.calisiyor(), 20))
+        self.assertLess(time.time() - t0, 20)
+        d = self.a.durum()
+        self.assertEqual(d["asama"], "durdu", d)
+        self.assertIsNone(d["apk"])
+        self.assertEqual(ping_sayisi(1311), 0)
+        self.assertEqual(self.y._atolye, {})
+
+    def test_durdur_ajan_turu_sirasinda(self):
+        self.baslat([[{"iptal_bekle": True}]])
+        self.a.yeni(self.tmp, "sayaç", False)
+        self.assertTrue(self.bekle(lambda: self.a.durum()["asama"] == "plan" and self.y.tur_suruyor()))
+        self.a.durdur()
+        self.assertTrue(self.bekle(lambda: not self.a.calisiyor(), 20))
+        self.assertEqual(self.a.durum()["asama"], "durdu")
+        self.assertEqual(self.y._atolye, {})
+        self.assertFalse(self.y.tur_suruyor())
+
+    def test_json_uretmeyen_planlayici_tek_adim(self):
+        self.baslat([[u("Sorry, I can't produce JSON.")]])
+        self.calistir()
+        d = self.a.durum()
+        self.assertEqual(d["asama"], "bitti", d)
+        self.assertEqual(d["adim_sayisi"], 1)
+        self.assertEqual(len(self.istemler), 3)   # plan + JSON tekrarı + 1 kod
+        self.assertIn("JSON", self.istemler[1])
+
+    def test_ikinci_istekte_json(self):
+        self.baslat([[u("hmm")], self.plan_cevabi(), [u("tamam")]])
+        self.calistir()
+        self.assertEqual(self.a.durum()["adim_sayisi"], 2)
+        self.assertEqual(len(self.istemler), 4)
+
+    def test_calisirken_ikinci_yeni_reddedilir(self):
+        self.baslat([[{"iptal_bekle": True}]])
+        self.a.yeni(self.tmp, "sayaç", False)
+        self.assertTrue(self.a.calisiyor())
+        with self.assertRaisesRegex(RuntimeError, "Atölye çalışıyor"):
+            self.a.yeni(self.tmp, "başka", False)
+        with self.assertRaisesRegex(RuntimeError, "Atölye çalışıyor"):
+            self.a.istek(self.tmp, "x", "y", False)
+
+    def test_ajan_bagli_degil(self):
+        self.calistir()
+        d = self.a.durum()
+        self.assertEqual(d["asama"], "hata")
+        self.assertIn("Ajan", d["hata"])
+        self.assertFalse(self.bul("atolye_sonuc")[0]["ok"])
+
+    def test_araclar_eksik(self):
+        self.arac.update(hazir=False, eksikler=["JDK", "Android SDK"])
+        self.baslat([self.plan_cevabi()])
+        self.calistir()
+        d = self.a.durum()
+        self.assertEqual(d["asama"], "hata")
+        self.assertIn("JDK", d["hata"])
+        self.assertIn("Android SDK", d["hata"])
+        self.assertEqual(self.istemler, [])
+
+    def test_istek_mevcut_projede(self):
+        proje = atolye.sablon_kopyala(atolye.projeler_dizini(self.tmp), "Mevcut", "Mevcut")
+        (proje / "buyuk.txt").write_text("B" * 50000, encoding="utf-8")
+        (self.tmp / "gizli.txt").write_text("GIZLI_ICERIK", encoding="utf-8")
+        plan = {"ad": "Mevcut", "adimlar": [{"baslik": "Renk", "aciklama": "mavi yap",
+                                             "dosyalar": ["buyuk.txt", "../../gizli.txt", str(self.tmp / "gizli.txt"),
+                                                          "app/src/main/java/com/heretic/mevcut/MainActivity.kt"]}]}
+        self.baslat([self.plan_cevabi(plan), [u("tamam")]])
+        self.a.istek(self.tmp, "Mevcut", "Sayıyı mavi yap", False)
+        self.assertTrue(self.bekle(lambda: not self.a.calisiyor()))
+        d = self.a.durum()
+        self.assertEqual(d["asama"], "bitti", d)
+        self.assertEqual(d["proje"], "Mevcut")
+        self.assertIn("Sayıyı mavi yap", self.istemler[0])
+        self.assertIn("MainActivity.kt", self.istemler[0])   # dosya listesi
+        for i in self.istemler:
+            self.assertLessEqual(len(i), 12000)
+        self.assertIn("BBBB", self.istemler[1])
+        self.assertNotIn("GIZLI_ICERIK", self.istemler[1])
+        self.assertFalse((self.tmp / "Projeler" / "Mevcut_2").exists())
+
+    def test_istek_gecersiz_proje(self):
+        for ad in ("..\\x", "../x", "", "yok"):
+            with self.assertRaises(ValueError):
+                self.a.istek(self.tmp, ad, "x", False)
+
+    def test_derleme_gunlugu_birlestirilir(self):
+        self.gradlew("for /L %%i in (1,1,300) do echo satir %%i", *BASARI)
+        self.baslat([self.plan_cevabi(), [u("tamam")]])
+        self.calistir()
+        self.assertEqual(self.a.durum()["asama"], "bitti")
+        derleme = [o["metin"] for o in self.bul("atolye_gunluk") if o["kaynak"] == "derleme"]
+        birlesik = "\n".join(derleme)
+        self.assertIn("satir 1\n", birlesik)
+        self.assertIn("satir 300", birlesik)
+        sure = [s["sure"] for s in self.a.durum()["asamalar"] if s["ad"] == "derleme:1"][0]
+        self.assertLessEqual(len(derleme), int(sure * 10) + 3)
+        self.assertLess(len(derleme), 300)
+
+    def test_projeler_listesi(self):
+        self.assertEqual(self.a.projeler(self.tmp), [])
+        pd = atolye.projeler_dizini(self.tmp)
+        for ad, zaman in (("Eski", 100), ("Yeni", 200)):
+            (pd / ad / ".atolye").mkdir(parents=True)
+            (pd / ad / ".atolye" / "durum.json").write_text(
+                json.dumps({"asama": "bitti", "guncelleme": zaman, "apk": None}), encoding="utf-8")
+        (pd / "Bozuk" / ".atolye").mkdir(parents=True)
+        (pd / "Bozuk" / ".atolye" / "durum.json").write_text("{bozuk", encoding="utf-8")
+        (pd / "Ciplak").mkdir()
+        (pd / "dosya.txt").write_text("x")
+        liste = self.a.projeler(self.tmp)
+        adlar = [p["ad"] for p in liste]
+        self.assertEqual(set(adlar), {"Eski", "Yeni", "Bozuk", "Ciplak"})
+        self.assertLess(adlar.index("Yeni"), adlar.index("Eski"))
+        bozuk = [p for p in liste if p["ad"] == "Bozuk"][0]
+        self.assertEqual(bozuk["asama"], "bilinmiyor")
+
+    def test_duzeltici_hatali_dosyanin_icerigini_alir(self):
+        sayac = self.tmp / "sayac.txt"
+        self.gradlew(f'if exist "{sayac}" goto ok', f'echo 1> "{sayac}"',
+                     "echo e: file:///%CD:\=/%/app/src/main/java/com/heretic/sayac/MainActivity.kt:3:1 Hata",
+                     "exit /b 1", ":ok", *BASARI)
+        self.baslat([self.plan_cevabi(), [u("tamam")]])
+        self.calistir()
+        self.assertEqual(self.a.durum()["asama"], "bitti")
+        self.assertIn("--- app/src/main/java/com/heretic/sayac/MainActivity.kt ---", self.istemler[3])
+        self.assertIn("class MainActivity", self.istemler[3])
+
+    def test_hata_dosyasi_yolu_cozulur(self):
+        proje = self.tmp / "My Proje"
+        (proje / "app").mkdir(parents=True)
+        uri = "file:///" + str(proje).replace("\\", "/").replace(" ", "%20") + "/app/A.kt"
+        bulunan = [m.group(1) for m in atolye._HATA_DOSYA.finditer(f"e: {uri}:3:1 Hata")]
+        self.assertEqual([atolye.Atolye._proje_ici(proje, atolye._hata_yolu(b)) for b in bulunan], ["app/A.kt"])
+
+    def test_sohbet_turu_surerken_reddedilir(self):
+        with mock.patch.object(self.y, "tur_suruyor", return_value=True):
+            with self.assertRaisesRegex(RuntimeError, "Ajan"):
+                self.a.yeni(self.tmp, "sayaç", False)
+        self.assertFalse(self.a.calisiyor())
+        self.assertFalse((self.tmp / "Projeler" / "sayac").exists())
+
+    def test_durum_ic_alan_sizdirmaz(self):
+        self.baslat([[{"iptal_bekle": True}]])
+        self.a.yeni(self.tmp, "sayaç", False)
+        self.assertTrue(self.bekle(lambda: self.a.durum()["asama"] == "plan"))
+        d = self.a.durum()
+        self.assertTrue(all(set(s) <= {"ad", "durum", "sure", "baslik"} for s in d["asamalar"]), d["asamalar"])
+        self.assertGreater(d["kalan_sn"], 0)
+
+    def test_durum_alanlari(self):
+        d = self.a.durum()
+        for k in ("proje", "asama", "adim", "adim_sayisi", "deneme", "yuzde", "gecen_sn", "kalan_sn",
+                  "asamalar", "apk", "hata"):
+            self.assertIn(k, d)
+        self.assertFalse(self.a.calisiyor())
+        self.a.durdur()   # boştayken zararsız
+
 
 
 if __name__ == "__main__":

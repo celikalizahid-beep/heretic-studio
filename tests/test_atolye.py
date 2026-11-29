@@ -1,5 +1,7 @@
 import os
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -152,6 +154,115 @@ class LocalPropertiesTesti(unittest.TestCase):
             ham = (p / "local.properties").read_bytes()
             ham.decode("ascii")  # saf ASCII olmalı
             self.assertIn(b"\\u015eule", ham)
+
+
+class DerlemeTesti(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.proje = Path(self.tmp.name)
+        self.arac = {"jdk": None, "sdk": None, "adb": None}
+        self.satirlar = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _gradlew(self, *satirlar):
+        # derleme sonrası `gradlew --stop` temizliği hemen dönmeli
+        metin = '@echo off\r\nif "%1"=="--stop" exit /b 0\r\n' + "\r\n".join(satirlar) + "\r\n"
+        (self.proje / "gradlew.bat").write_bytes(metin.encode("ascii"))
+
+    def _derleme(self):
+        return atolye.Derleme(self.proje, self.arac, self.satirlar.append)
+
+    def test_basarili_derleme(self):
+        self._gradlew("echo basliyor",
+                      r"mkdir app\build\outputs\apk\debug",
+                      r"echo x> app\build\outputs\apk\debug\app-debug.apk",
+                      "echo BUILD SUCCESSFUL", "exit /b 0")
+        r = self._derleme().calistir(zaman_asimi=30)
+        self.assertTrue(r["ok"])
+        self.assertTrue(r["apk"].endswith("app-debug.apk"))
+        self.assertTrue(Path(r["apk"]).is_file())
+        self.assertIn("BUILD SUCCESSFUL", self.satirlar)
+        self.assertFalse(r["iptal"] or r["zaman_asimi"])
+        self.assertIn("BUILD SUCCESSFUL", r["cikti_son"])
+
+    def test_hatali_derleme(self):
+        self._gradlew("echo e: Unresolved reference: foo", "echo kotlin patladi 1>&2", "exit /b 1")
+        r = self._derleme().calistir(zaman_asimi=30)
+        self.assertFalse(r["ok"])
+        self.assertIsNone(r["apk"])
+        self.assertIn("Unresolved reference", r["cikti_son"])
+        self.assertIn("kotlin patladi", r["cikti_son"])
+
+    def test_zaman_asimi_sureci_kapatir(self):
+        self._gradlew("echo basla", "ping -n 30 127.0.0.1 >nul", "echo bitti > bitti.txt")
+        d = self._derleme()
+        t0 = time.time()
+        r = d.calistir(zaman_asimi=1)
+        self.assertLess(time.time() - t0, 15)
+        self.assertTrue(r["zaman_asimi"])
+        self.assertFalse(r["ok"])
+        self.assertIsNotNone(d._proc.poll())
+
+    def test_durdur_iptal_eder(self):
+        self._gradlew("echo basla", "ping -n 30 127.0.0.1 >nul")
+        d = self._derleme()
+        th = threading.Timer(1.0, d.durdur)
+        th.start()
+        r = d.calistir(zaman_asimi=60)
+        th.join()
+        self.assertTrue(r["iptal"])
+        self.assertFalse(r["ok"])
+        self.assertIsNotNone(d._proc.poll())
+
+    def test_durdur_bos_guvenli(self):
+        self._derleme().durdur()
+
+
+class HataOzetiTesti(unittest.TestCase):
+    KOTLIN = ("> Task :app:compileDebugKotlin FAILED\n"
+              "e: file:///C:/p/app/src/main/java/com/heretic/x/MainActivity.kt:12:5 Unresolved reference: foo\n"
+              "e: file:///C:/p/app/src/main/java/com/heretic/x/MainActivity.kt:12:5 Unresolved reference: foo\n"
+              "gurultu satiri\n"
+              "FAILURE: Build failed with an exception.\n"
+              "* What went wrong:\n"
+              "Execution failed for task ':app:compileDebugKotlin'.\n"
+              "> Compilation error. See log for more details\n"
+              "Caused by: org.gradle.api.GradleException: Compilation error\n")
+
+    def test_icerik_ve_tekrar(self):
+        o = atolye.hata_ozeti(self.KOTLIN)
+        self.assertIn("MainActivity.kt:12:5 Unresolved reference: foo", o)
+        self.assertEqual(o.count("Unresolved reference"), 1)
+        self.assertIn("FAILURE: Build failed", o)
+        self.assertIn("What went wrong", o)
+        self.assertIn("Caused by", o)
+        self.assertNotIn("gurultu", o)
+
+    def test_agp_hatasi(self):
+        o = atolye.hata_ozeti("noise\nerror: resource drawable/foo not found\n"
+                              "app\\src\\main\\res\\values\\a.xml:3: AAPT: bad\nmore noise\n")
+        self.assertIn("error: resource drawable/foo not found", o)
+        self.assertIn("a.xml:3", o)
+        self.assertNotIn("noise", o)
+
+    def test_sinir(self):
+        girdi = "\n".join(f"e: hata numara {i} " + "x" * 50 for i in range(200))
+        self.assertLessEqual(len(atolye.hata_ozeti(girdi, sinir=500)), 500)
+        self.assertEqual(atolye.hata_ozeti("", 100), "")
+
+
+class AdbTesti(unittest.TestCase):
+    def test_cihaz_ayristir(self):
+        cikti = ("List of devices attached\n* daemon started successfully\n"
+                 "R58M123\tdevice\nemulator-5554\toffline\nABC999\tunauthorized\n192.168.1.5:5555\tdevice\n\n")
+        self.assertEqual(atolye._adb_cihaz_ayristir(cikti), ["R58M123", "192.168.1.5:5555"])
+
+    def test_adb_yoksa_bos(self):
+        self.assertEqual(atolye.adb_cihazlar({"adb": None}), [])
+        self.assertEqual(atolye.adb_cihazlar({"adb": "C:/yok/adb.exe"}), [])
+        self.assertFalse(atolye.adb_yukle({"adb": None}, "x.apk")["ok"])
 
 
 if __name__ == "__main__":

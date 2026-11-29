@@ -2,10 +2,17 @@
 import glob
 import os
 import re
+import collections
 import shutil
+import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
+from typing import Callable
 from xml.sax.saxutils import escape
+
+import motor
 
 DONMUS = getattr(sys, "frozen", False)
 APP_DIR = Path(sys.executable).resolve().parent if DONMUS else Path(__file__).resolve().parent
@@ -216,3 +223,182 @@ def sablon_kopyala(projeler_dizini: Path, ad: str, uygulama_adi: str) -> Path:
             c if ord(c) < 128 else "".join("\\u%04x" % u for u in _utf16(c)) for c in kacis)
         (hedef / "local.properties").write_text(f"sdk.dir={kacis}\n", encoding="ascii", newline="\n")
     return hedef
+
+
+# ------------------------------------------------ Gradle derleyici
+class Derleme:
+    """`gradlew.bat assembleDebug` çalıştırır; çıktıyı satır satır `gunluk`a iletir."""
+
+    SON_SATIR = 200
+
+    def __init__(self, proje: Path, arac: dict, gunluk: Callable[[str], None]):
+        self.proje = Path(proje)
+        self.arac = arac or {}
+        self.gunluk = gunluk
+        self._kilit = threading.Lock()
+        self._proc = None
+        self._iptal = False
+
+    def _komut(self) -> list:
+        return [str(self.proje / "gradlew.bat"), "assembleDebug", "--console=plain"]
+
+    def _env(self) -> dict:
+        env = os.environ.copy()
+        if self.arac.get("jdk"):
+            env["JAVA_HOME"] = str(self.arac["jdk"])
+        if self.arac.get("sdk"):
+            env["ANDROID_HOME"] = str(self.arac["sdk"])
+            env["ANDROID_SDK_ROOT"] = str(self.arac["sdk"])
+        return env
+
+    def _apk_bul(self):
+        klasor = self.proje / "app" / "build" / "outputs" / "apk" / "debug"
+        try:
+            apkler = sorted(klasor.glob("*.apk"), key=lambda f: f.stat().st_mtime, reverse=True)
+        except OSError:
+            return None
+        return str(apkler[0]) if apkler else None
+
+    def _gunluk_yaz(self, satir: str):
+        try:
+            self.gunluk(satir)
+        except Exception:  # noqa: BLE001 - günlük hatası derlemeyi bozmasın
+            pass
+
+    def calistir(self, zaman_asimi: float = 900) -> dict:
+        baslangic = time.time()
+        son = collections.deque(maxlen=self.SON_SATIR)
+        zaman_doldu = False
+        kod = None
+
+        def sonuc(ok=False, apk=None):
+            with self._kilit:
+                iptal = self._iptal
+            return {"ok": ok, "apk": apk, "sure": round(time.time() - baslangic, 1),
+                    "cikti_son": "\n".join(son), "iptal": iptal, "zaman_asimi": zaman_doldu}
+
+        try:
+            proc = subprocess.Popen(
+                self._komut(), cwd=str(self.proje), env=self._env(),
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                creationflags=motor.NO_WINDOW,
+            )
+        except Exception as e:  # noqa: BLE001
+            son.append(f"Gradle başlatılamadı: {e}")
+            self._gunluk_yaz(son[-1])
+            return sonuc()
+        motor.isi_baglat(proc)
+        with self._kilit:
+            self._proc = proc
+            onceden_iptal = self._iptal
+        if onceden_iptal:
+            motor.surec_agacini_kapat(proc)
+
+        def oku():
+            try:
+                for ham in iter(proc.stdout.readline, b""):
+                    satir = ham.decode("utf-8", errors="replace").rstrip("\r\n")
+                    son.append(satir)
+                    self._gunluk_yaz(satir)
+            except (OSError, ValueError):
+                pass
+
+        okuyucu = threading.Thread(target=oku, daemon=True)
+        okuyucu.start()
+        try:
+            kod = proc.wait(timeout=zaman_asimi)
+        except subprocess.TimeoutExpired:
+            zaman_doldu = True
+            motor.surec_agacini_kapat(proc)
+            self._gradle_durdur()
+            kod = proc.poll()
+        okuyucu.join(timeout=10)
+        try:
+            proc.stdout.close()
+        except Exception:  # noqa: BLE001
+            pass
+        with self._kilit:
+            iptal = self._iptal
+        ok = kod == 0 and not iptal and not zaman_doldu
+        return sonuc(ok=ok, apk=self._apk_bul() if ok else None)
+
+    def _gradle_durdur(self):
+        """Arka plandaki Gradle daemon'unu kapatır; hatalar yok sayılır."""
+        try:
+            subprocess.run(
+                [str(self.proje / "gradlew.bat"), "--stop"], cwd=str(self.proje), env=self._env(),
+                stdin=subprocess.DEVNULL, capture_output=True, creationflags=motor.NO_WINDOW, timeout=20,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    def durdur(self) -> None:
+        """Çalışan derlemeyi iptal eder (başka iş parçacığından çağrılabilir); boştayken zararsız."""
+        with self._kilit:
+            proc = self._proc
+            if proc is None or proc.poll() is not None:
+                return
+            self._iptal = True
+        motor.surec_agacini_kapat(proc)
+        self._gradle_durdur()
+
+
+_HATA_DESEN = re.compile(r"^(e: |.*\berror:|.*What went wrong|FAILURE|\s*Caused by)", re.IGNORECASE)
+_DOSYA_SATIR = re.compile(r"\.\w{1,6}:\d+")
+
+
+def hata_ozeti(cikti: str, sinir: int = 4000) -> str:
+    """Derleme çıktısından hata satırlarını (tekrarsız, sıralı) toplar ve `sinir` karaktere keser."""
+    satirlar = (cikti or "").splitlines()
+    secilen, gorulen = [], set()
+    kalan = 0
+    for s in satirlar:
+        t = s.strip()
+        if not t:
+            continue
+        al = bool(_HATA_DESEN.match(s)) or bool(_DOSYA_SATIR.search(t))
+        if "What went wrong" in t:
+            kalan = 2  # hemen ardından gelen açıklama satırları
+        elif kalan > 0 and not al:
+            kalan -= 1
+            al = True
+        if al and t not in gorulen:
+            gorulen.add(t)
+            secilen.append(t)
+    return "\n".join(secilen)[:sinir]
+
+
+# ------------------------------------------------ adb
+def _adb_cihaz_ayristir(cikti: str) -> list:
+    """`adb devices` çıktısından durumu `device` olan seri numaralarını döndürür."""
+    seriler = []
+    for s in (cikti or "").splitlines():
+        parca = s.strip().split()
+        if len(parca) == 2 and parca[1] == "device":
+            seriler.append(parca[0])
+    return seriler
+
+
+def adb_cihazlar(arac: dict) -> list:
+    adb = (arac or {}).get("adb")
+    if not adb:
+        return []
+    try:
+        r = subprocess.run([str(adb), "devices"], capture_output=True, creationflags=motor.NO_WINDOW,
+                           timeout=20, stdin=subprocess.DEVNULL)
+    except Exception:  # noqa: BLE001
+        return []
+    return _adb_cihaz_ayristir(r.stdout.decode("utf-8", errors="replace"))
+
+
+def adb_yukle(arac: dict, apk: str) -> dict:
+    adb = (arac or {}).get("adb")
+    if not adb:
+        return {"ok": False, "cikti": "adb bulunamadı"}
+    try:
+        r = subprocess.run([str(adb), "install", "-r", str(apk)], capture_output=True, stdin=subprocess.DEVNULL,
+                           creationflags=motor.NO_WINDOW, timeout=120)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "cikti": f"adb çalıştırılamadı: {e}"}
+    cikti = (r.stdout + r.stderr).decode("utf-8", errors="replace").strip()
+    return {"ok": r.returncode == 0 and "Success" in cikti, "cikti": cikti}

@@ -248,6 +248,113 @@ class YerelMotorTest(unittest.TestCase):
         time.sleep(1)
         self.assertEqual(m.bilgi()["durum"], "kapali")
 
+    def _gecikmeli_sunucu(self, port, gecikme):
+        kod = chr(10).join([
+            "import http.server,sys,time",
+            "time.sleep(float(sys.argv[2]))",
+            "class H(http.server.BaseHTTPRequestHandler):",
+            "    def do_GET(self):",
+            "        self.send_response(200); self.end_headers(); self.wfile.write(b'ok')",
+            "    def log_message(self,*a): pass",
+            "http.server.HTTPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()",
+        ])
+        return [sys.executable, "-c", kod, str(port), str(gecikme)]
+
+    def test_yukleme_yuzdesi_ve_sure_kaydi(self):
+        olaylar = []
+        m = motor.YerelMotor(olaylar.append)
+        gguf = Path(_KAYIT_DIR.name) / "m.gguf"
+        gguf.write_bytes(b"x" * 10)
+        with mock.patch.object(m, "_komut", side_effect=lambda g, port, b, c: self._gecikmeli_sunucu(port, 2.5)):
+            m.baslat(str(gguf), 1024, 1)
+            y0 = m.bilgi()["yukleme"]
+            self.assertEqual(y0["tahmini_sn"], 5.0)  # geçmiş yok: boyuttan, en az 5 sn
+            self.assertTrue(y0["tahmin"])
+            time.sleep(1.5)
+            y = m.bilgi()["yukleme"]
+            self.assertGreater(y["gecen_sn"], 1.0)
+            self.assertTrue(0 < y["yuzde"] <= 99)
+            for _ in range(100):
+                if m.bilgi()["durum"] != "yukleniyor":
+                    break
+                time.sleep(0.1)
+            b = m.bilgi()
+            self.assertEqual(b["durum"], "hazir")
+            self.assertEqual(b["yukleme"]["yuzde"], 100)
+            m.kapat()
+        self.assertIsNone(m.bilgi()["yukleme"])
+        ara = [o["motor"]["yukleme"] for o in olaylar if o["motor"]["durum"] == "yukleniyor"]
+        self.assertGreaterEqual(len(ara), 2)  # yükleme sürerken saniyede bir yayın
+        tahmini, tahmin_mi = motor.yukleme_tahmini_sn(str(gguf))
+        self.assertFalse(tahmin_mi)
+        self.assertTrue(2.0 <= tahmini < 10.0)
+
+    def test_yukleme_tahmini_boyuttan(self):
+        gguf = Path(_KAYIT_DIR.name) / "buyuk.gguf"
+        with open(gguf, "wb") as f:
+            f.truncate(17 * 10 ** 9)  # seyrek dosya
+        try:
+            self.assertEqual(motor.yukleme_tahmini_sn(str(gguf)), (17.0, True))
+        finally:
+            gguf.unlink()
+        self.assertEqual(motor.yukleme_tahmini_sn("yok.gguf"), (30.0, True))
+
+
+class IndirmeTahminiTest(unittest.TestCase):
+    def test_hiz_ve_kalan(self):
+        orn = [(0.0, 0), (1.0, 10), (2.0, 20)]
+        t = motor.indirme_tahmini(orn, 100)
+        self.assertEqual(t, {"yuzde": 20.0, "hiz": 10, "kalan_sn": 8})
+
+    def test_yalnizca_son_10_sn(self):
+        orn = [(0.0, 0), (1.0, 1000), (12.0, 1100), (22.0, 2100)]  # eski hızlı patlama sayılmaz
+        t = motor.indirme_tahmini(orn, 10100)
+        self.assertEqual(t["hiz"], 100)
+        self.assertEqual(t["kalan_sn"], 80)
+
+    def test_hesaplanamayan(self):
+        self.assertEqual(motor.indirme_tahmini([(0.0, 5)], 0), {"yuzde": None, "hiz": None, "kalan_sn": None})
+        self.assertEqual(motor.indirme_tahmini([(0.0, 0), (1.0, 0)], 50)["kalan_sn"], None)
+
+
+@unittest.skipUnless(sys.platform == "win32", "Win32 iş nesnesi")
+class IsNesnesiTest(unittest.TestCase):
+    def test_is_kapaninca_cocuk_olur(self):
+        import subprocess
+        h = motor.is_nesnesi_olustur()
+        self.assertTrue(h)
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            self.assertTrue(motor.isi_baglat(p, h))
+            self.assertIsNone(p.poll())
+            motor.is_kapat(h)
+            p.wait(timeout=5)
+            self.assertIsNotNone(p.poll())
+        finally:
+            if p.poll() is None:
+                p.kill()
+
+    def test_hata_yumusak(self):
+        class Sahte:
+            _handle = 0
+            pid = 1
+        self.assertFalse(motor.isi_baglat(Sahte(), motor.is_nesnesi_olustur()))
+
+
+_KAYIT_DIR = None
+
+
+def setUpModule():
+    global _KAYIT_DIR, _kayit_yama
+    _KAYIT_DIR = tempfile.TemporaryDirectory()
+    _kayit_yama = mock.patch.object(motor, "YUKLEME_KAYIT", Path(_KAYIT_DIR.name) / "yukleme.json")
+    _kayit_yama.start()
+
+
+def tearDownModule():
+    _kayit_yama.stop()
+    _KAYIT_DIR.cleanup()
+
 
 if __name__ == "__main__":
     unittest.main()

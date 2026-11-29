@@ -156,6 +156,8 @@ AJAN_BASLAT_KILIDI = threading.Lock()   # AJAN.baslat çağrıları tek tek
 KAPANIYOR = threading.Event()           # uygulama kapanırken arka plan başlatmaları vazgeçer
 MOTOR_KURULUYOR_MESAJI = "Motor kuruluyor. Kurulum bitince tekrar deneyin."
 MOTOR_ACIK_MESAJI = "Yerel motor ekran kartını kullanıyor. Önce Ajan sekmesinden motoru kapatın."
+GOOSE_YOK_MESAJI = ("Goose bulunamadı. Goose masaüstü uygulamasını kurun "
+                    "(github.com/aaif-goose/goose/releases) ve Heretic Studio'yu yeniden açın.")
 
 
 class Kanal:
@@ -793,6 +795,31 @@ def klasor_sec_dialog(baslik="Klasör seçin", baslangic=""):
     return yol or None
 
 
+GGUF_FILTRESI = "GGUF modelleri (*.gguf)|*.gguf"
+
+
+def dosya_sec_dialog(baslik="Dosya seçin", filtre=GGUF_FILTRESI):
+    temiz = lambda s: str(s).replace("'", "").replace("\r", " ").replace("\n", " ")  # noqa: E731
+    script = (
+        "Add-Type -AssemblyName System.Windows.Forms;"
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+        "$f=New-Object System.Windows.Forms.OpenFileDialog;"
+        f"$f.Title='{temiz(baslik)}';"
+        f"$f.Filter='{temiz(filtre)}';"
+        "$f.Multiselect=$false;$f.CheckFileExists=$true;"
+        "$o=New-Object System.Windows.Forms.Form -Property @{TopMost=$true};"
+        "if($f.ShowDialog($o) -eq 'OK'){Write-Output $f.FileName}"
+    )
+    out = subprocess.run(
+        ["powershell", "-NoProfile", "-STA", "-Command", script],
+        capture_output=True,
+        timeout=600,
+        creationflags=NO_WINDOW,
+    )
+    yol = out.stdout.decode("utf-8", "replace").strip()
+    return yol or None
+
+
 # ---------------------------------------------------------------- iş başlatma
 
 
@@ -865,7 +892,12 @@ def varsayilan_gguf(folder):
 
 
 def _ajan_hata(mesaj):
-    BUS.publish({"type": "ajan_durum", "durum": "hata", "hata": mesaj})
+    # AJAN durumu da "hata" olsun; yoksa arayüzün /api/durum yoklaması "durdu" ile hatayı siler.
+    bildir = getattr(AJAN, "hata_bildir", None)
+    if bildir:
+        bildir(mesaj)
+    else:
+        BUS.publish({"type": "ajan_durum", "durum": "hata", "hata": mesaj})
 
 
 def ajan_baslat_is(folder, yol, sahte):
@@ -1182,6 +1214,10 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/klasor-sec":
                 yol = klasor_sec_dialog(body.get("baslik") or "Klasör seçin", body.get("baslangic") or "")
                 self._json(200, {"yol": yol})
+            elif path == "/api/dosya-sec":
+                yol = dosya_sec_dialog(str(body.get("baslik") or "Dosya seçin"),
+                                       str(body.get("filtre") or GGUF_FILTRESI))
+                self._json(200, {"yol": yol})
             elif path == "/api/model-ekle":
                 folder = aktif_klasor()
                 p = Path((body.get("yol") or "").strip().strip('"'))
@@ -1235,6 +1271,8 @@ class Handler(BaseHTTPRequestHandler):
                 BUS.publish({"type": "job", "job": None})
                 self._json(200, {"ok": True})
             elif path == "/api/sohbet/yukle":
+                if str(body.get("yol") or "").strip().strip('"').lower().endswith(".gguf"):
+                    return self._json(400, {"hata": "GGUF modelleri Ajan sekmesindeki yerel motorla çalışır."})
                 with JOB_LOCK:  # kontrol + başlatma tek adımda (motor/iş başlatmalarıyla yarışmasın)
                     if MOTOR.aktif():
                         return self._json(409, {"hata": MOTOR_ACIK_MESAJI})
@@ -1363,9 +1401,11 @@ class Handler(BaseHTTPRequestHandler):
                 hata = gpu_cakismasi()
             if hata:
                 return self._json(409, {"hata": hata})
-            sahte = os.environ.get("HS_SAHTE_ACP") == "1"
+            sahte = os.environ.get("HS_SAHTE_ACP") == "1" and not DONMUS
             yol = None
             if not sahte:
+                if goose_bul(AYARLAR) is None:
+                    return self._json(400, {"hata": GOOSE_YOK_MESAJI, "goose_yok": True})
                 if KURULUM_KILIDI.locked():
                     return self._json(409, {"hata": MOTOR_KURULUYOR_MESAJI})
                 if llama_server_yolu() is None:
@@ -1441,11 +1481,19 @@ def temizle():
         CHAT.close()
     except Exception:
         pass
-    for k in (AJAN.kapat, MOTOR.kapat):
-        try:
-            k()
-        except Exception:
-            pass
+    def _kapat_hepsi():
+        for k in (AJAN.kapat, MOTOR.kapat):
+            try:
+                k()
+            except Exception:
+                pass
+
+    _kapat_hepsi()
+    # ajan_baslat_is sürüyorsa KAPANIYOR'u görüp çıkmasını bekle (en çok 5 sn); bu arada
+    # bir şey başlatmış olabilir, o yüzden ikinci kez kapat.
+    if AJAN_BASLAT_KILIDI.acquire(timeout=5):
+        AJAN_BASLAT_KILIDI.release()
+    _kapat_hepsi()
     if JOB and JOB.running():
         JOB.kill()
 

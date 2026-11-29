@@ -103,6 +103,9 @@ class SunucuTemel(unittest.TestCase):
         sunucu.MOTOR = SahteMotor()
         sunucu.AJAN = SahteAjan()
         sunucu.JOB = None
+        g = mock.patch.object(sunucu, "goose_bul", return_value=Path("goose.exe"))
+        g.start()
+        self.addCleanup(g.stop)
         sunucu.KAPANIYOR.clear()
         self.addCleanup(sunucu.KAPANIYOR.clear)
 
@@ -565,6 +568,64 @@ class MotorUcNoktalari(SunucuTemel):
             self.assertEqual(self.post("/api/motor/kur", {"tur": "cuda12"})[0], 409)
         finally:
             sunucu.KURULUM_KILIDI.release()
+
+
+class SonDuzeltmeler(SunucuTemel):
+    def test_dosya_sec_diyalogu_cagirir(self):
+        with mock.patch.object(sunucu, "dosya_sec_dialog", return_value="C:\\m\\a.gguf") as d:
+            kod, v = self.post("/api/dosya-sec", {"baslik": "GGUF seçin", "filtre": "X (*.x)|*.x"})
+        self.assertEqual((kod, v), (200, {"yol": "C:\\m\\a.gguf"}))
+        d.assert_called_once_with("GGUF seçin", "X (*.x)|*.x")
+        with mock.patch.object(sunucu, "dosya_sec_dialog", return_value=None) as d:
+            kod, v = self.post("/api/dosya-sec", {})
+        self.assertEqual((kod, v), (200, {"yol": None}))
+        d.assert_called_once_with("Dosya seçin", sunucu.GGUF_FILTRESI)
+        self.assertEqual(sunucu.GGUF_FILTRESI, "GGUF modelleri (*.gguf)|*.gguf")
+
+    def test_ajan_baslat_goose_yoksa_motoru_baslatmaz(self):
+        (self.tmp / "a.gguf").write_bytes(b"0")
+        with mock.patch.object(sunucu, "goose_bul", return_value=None), \
+                mock.patch.object(sunucu, "llama_server_yolu", return_value=Path("x.exe")):
+            kod, d = self.post("/api/ajan/baslat")
+        self.assertEqual(kod, 400)
+        self.assertIn("Goose bulunamadı", d["hata"])
+        self.assertTrue(d["goose_yok"])
+        self.assertEqual(sunucu.MOTOR.cagrilar, [])
+        self.assertEqual(sunucu.AJAN.cagrilar, [])
+        self.assertFalse(sunucu.AJAN_BASLAT_KILIDI.locked())
+
+    def test_sahte_acp_donmus_exede_yok_sayilir(self):
+        with mock.patch.dict("os.environ", {"HS_SAHTE_ACP": "1"}), \
+                mock.patch.object(sunucu, "DONMUS", True), \
+                mock.patch.object(sunucu, "goose_bul", return_value=None):
+            kod, d = self.post("/api/ajan/baslat")
+        self.assertEqual(kod, 400)
+        self.assertEqual(sunucu.AJAN.cagrilar, [])
+
+    def test_sohbet_yukle_gguf_400(self):
+        g = self.tmp / "a.gguf"
+        g.write_bytes(b"0")
+        for yol in (str(g), '"' + str(g).upper() + '"'):
+            kod, d = self.post("/api/sohbet/yukle", {"yol": yol})
+            self.assertEqual(kod, 400)
+            self.assertEqual(d["hata"], "GGUF modelleri Ajan sekmesindeki yerel motorla çalışır.")
+
+    def test_ajan_hata_ajan_durumunu_da_ayarlar(self):
+        alinan = []
+        sunucu.AJAN.hata_bildir = alinan.append
+        sunucu._ajan_hata("motor patladı")
+        self.assertEqual(alinan, ["motor patladı"])
+
+    def test_temizle_baslatma_kilidini_bekler(self):
+        sunucu.CHAT = mock.Mock()
+        self.assertTrue(sunucu.AJAN_BASLAT_KILIDI.acquire(False))
+        threading.Timer(0.4, sunucu.AJAN_BASLAT_KILIDI.release).start()
+        import time
+        t0 = time.monotonic()
+        sunucu.temizle()
+        self.assertGreaterEqual(time.monotonic() - t0, 0.35)
+        self.assertFalse(sunucu.AJAN_BASLAT_KILIDI.locked())
+        self.assertEqual(sunucu.AJAN.cagrilar.count(("kapat",)), 2)
 
 
 if __name__ == "__main__":

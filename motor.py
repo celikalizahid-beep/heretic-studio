@@ -68,12 +68,32 @@ def _surum_bul(tur):
     raise RuntimeError("Windows varlığı olan llama.cpp sürümü bulunamadı.")
 
 
+INDIRME_PENCERE_SN = 10.0
+
+
+def indirme_tahmini(ornekler, toplam):
+    """ornekler: [(monotonic_sn, indirilen_bayt), ...] (eskiden yeniye). Son ~10 sn'lik ortalama hızla
+    {"yuzde", "hiz" (bayt/sn), "kalan_sn"} döner; hesaplanamayan alan None olur."""
+    son_t, son_b = ornekler[-1] if ornekler else (0.0, 0)
+    yuzde = min(100.0, son_b * 100.0 / toplam) if toplam else None
+    pencere = [o for o in ornekler if son_t - o[0] <= INDIRME_PENCERE_SN]
+    hiz = kalan = None
+    if len(pencere) >= 2 and pencere[-1][0] > pencere[0][0]:
+        hiz = (pencere[-1][1] - pencere[0][1]) / (pencere[-1][0] - pencere[0][0])
+        if hiz > 0 and toplam:
+            kalan = max(0.0, (toplam - son_b) / hiz)
+    return {"yuzde": None if yuzde is None else round(yuzde, 1),
+            "hiz": None if hiz is None else round(hiz),
+            "kalan_sn": None if kalan is None else round(kalan)}
+
+
 def _indir(asset, hedef, ilerleme):
     ad = asset["name"]
     toplam = int(asset.get("size") or 0)
     h = hashlib.sha256()
     indirilen = 0
     son = 0.0
+    ornekler = collections.deque([(time.monotonic(), 0)], maxlen=64)
     with urllib.request.urlopen(_istek(asset["browser_download_url"]), timeout=60) as r, open(hedef, "wb") as f:
         toplam = toplam or int(r.headers.get("Content-Length") or 0)
         while True:
@@ -86,10 +106,13 @@ def _indir(asset, hedef, ilerleme):
             simdi = time.monotonic()
             if simdi - son >= 1.0:
                 son = simdi
-                ilerleme({"asama": "indiriliyor", "dosya": ad, "indirilen": indirilen, "toplam": toplam})
+                ornekler.append((simdi, indirilen))
+                ilerleme(dict({"asama": "indiriliyor", "dosya": ad, "indirilen": indirilen, "toplam": toplam},
+                              **indirme_tahmini(list(ornekler), toplam)))
     if toplam and indirilen != toplam:
         raise RuntimeError(f"{ad}: indirme eksik ({indirilen} / {toplam} bayt).")
-    ilerleme({"asama": "indiriliyor", "dosya": ad, "indirilen": indirilen, "toplam": toplam or indirilen})
+    ilerleme({"asama": "indiriliyor", "dosya": ad, "indirilen": indirilen, "toplam": toplam or indirilen,
+              "yuzde": 100.0, "hiz": None, "kalan_sn": 0})
     digest = asset.get("digest") or ""
     if not digest.startswith("sha256:") or len(digest) <= 7:
         raise RuntimeError(f"{ad}: sha256 özeti eksik veya tanınmayan biçimde, doğrulanamadı.")
@@ -166,6 +189,130 @@ HAZIR_ZAMAN_ASIMI = 300
 HAZIR_ARALIK = 0.5
 
 
+# ------------------------------------------------ Win32 iş nesnesi (Job Object)
+# Uygulama temiz kapanmasa bile (çökme, Görev Yöneticisi) llama-server ve goose ölsün diye
+# her biri KILL_ON_JOB_CLOSE bayraklı tek bir iş nesnesine bağlanır. Uygulamanın kendisi bağlanmaz:
+# tutamaç süreç ölünce kapanır, Windows da işteki her süreci öldürür.
+_IS = None
+_IS_KILIDI = threading.Lock()
+
+
+def is_nesnesi_olustur():
+    """KILL_ON_JOB_CLOSE bayraklı yeni bir iş nesnesi tutamacı; olmazsa None."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _Temel(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class _Gc(ctypes.Structure):
+            _fields_ = [(ad, ctypes.c_uint64) for ad in ("ReadOperationCount", "WriteOperationCount",
+                        "OtherOperationCount", "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+        class _Genis(ctypes.Structure):
+            _fields_ = [("BasicLimitInformation", _Temel), ("IoInfo", _Gc),
+                        ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                        ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateJobObjectW.restype = wintypes.HANDLE
+        k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        h = k32.CreateJobObjectW(None, None)
+        if not h:
+            raise OSError(ctypes.get_last_error(), "CreateJobObjectW")
+        bilgi = _Genis()
+        bilgi.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not k32.SetInformationJobObject(h, 9, ctypes.byref(bilgi), ctypes.sizeof(bilgi)):  # Extended
+            hata = ctypes.get_last_error()
+            k32.CloseHandle(h)
+            raise OSError(hata, "SetInformationJobObject")
+        return h
+    except Exception as e:  # noqa: BLE001
+        print(f"İş nesnesi oluşturulamadı (alt süreçler kapanışta kendiliğinden ölmeyebilir): {e}")
+        return None
+
+
+def is_kapat(h):
+    if h and os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle(h)
+
+
+def isi_baglat(proc, is_=None):
+    """Popen sürecini iş nesnesine bağlar (varsayılan: uygulama genelindeki tek iş). Hata olursa
+    yalnızca kaydeder ve False döner; süreç çalışmaya devam eder."""
+    global _IS
+    if os.name != "nt" or proc is None:
+        return False
+    if is_ is None:
+        with _IS_KILIDI:
+            if _IS is None:
+                _IS = is_nesnesi_olustur() or 0
+            is_ = _IS
+    if not is_:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        if not k32.AssignProcessToJobObject(is_, int(proc._handle)):
+            raise OSError(ctypes.get_last_error(), "AssignProcessToJobObject")
+        return True
+    except Exception as e:  # noqa: BLE001
+        print(f"Süreç iş nesnesine bağlanamadı (pid {getattr(proc, 'pid', '?')}): {e}")
+        return False
+
+
+# ------------------------------------------------ yükleme süresi tahmini
+YUKLEME_KAYIT = APP_DIR / "motor" / "yukleme-sureleri.json"
+YUKLEME_YAYIN_ARALIK = 1.0
+
+
+def _yukleme_kayitlari():
+    try:
+        v = json.loads(Path(YUKLEME_KAYIT).read_text(encoding="utf-8"))
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def yukleme_tahmini_sn(gguf):
+    """(tahmini_sn, tahmin_mi). Önceki başarılı yükleme süresi yoksa dosya boyutundan (~1 sn / GB)."""
+    kayit = _yukleme_kayitlari().get(str(gguf))
+    if isinstance(kayit, (int, float)) and kayit > 0:
+        return float(kayit), False
+    try:
+        gb = Path(gguf).stat().st_size / 1e9
+    except OSError:
+        return 30.0, True
+    return max(5.0, gb * 1.0), True
+
+
+def yukleme_suresi_kaydet(gguf, sn):
+    try:
+        kayitlar = _yukleme_kayitlari()
+        kayitlar[str(gguf)] = round(float(sn), 1)
+        Path(YUKLEME_KAYIT).parent.mkdir(parents=True, exist_ok=True)
+        gecici = Path(str(YUKLEME_KAYIT) + ".tmp")
+        gecici.write_text(json.dumps(kayitlar, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(gecici, YUKLEME_KAYIT)
+    except Exception as e:  # noqa: BLE001
+        print(f"Yükleme süresi kaydedilemedi: {e}")
+
+
 def surec_agacini_kapat(proc):
     if proc is None or proc.poll() is not None:
         return
@@ -237,17 +384,33 @@ class YerelMotor:
         self._cpu_moe = 0
         self._hiz = None
         self._hata = ""
+        self._yukleme_bas = None   # monotonic
+        self._yukleme_tahmin = None  # (tahmini_sn, tahmin_mi)
+        self._yukleme_sure = None  # hazır olunca gerçek süre
 
     @property
     def url(self):
         return f"http://127.0.0.1:{self._port}" if self._port else ""
+
+    def _yukleme(self):
+        if self._durum == "hazir" and self._yukleme_sure is not None:
+            sn = round(self._yukleme_sure, 1)
+            return {"gecen_sn": sn, "tahmini_sn": sn, "yuzde": 100, "tahmin": False}
+        if self._durum != "yukleniyor" or self._yukleme_bas is None or not self._yukleme_tahmin:
+            return None
+        tahmini, tahmin_mi = self._yukleme_tahmin
+        gecen = max(0.0, time.monotonic() - self._yukleme_bas)
+        if gecen > tahmini:  # tahmin aşıldı: kalan süreyi sıfıra değil, biraz ileriye kaydır
+            tahmini = gecen + 5.0
+        return {"gecen_sn": round(gecen, 1), "tahmini_sn": round(tahmini, 1),
+                "yuzde": min(99, int(gecen / tahmini * 100)) if tahmini > 0 else 0, "tahmin": tahmin_mi}
 
     def bilgi(self):
         with self._kilit:
             return {
                 "durum": self._durum, "model": self._model, "yol": self._yol,
                 "port": self._port, "baglam": self._baglam, "cpu_moe": self._cpu_moe,
-                "hiz": self._hiz, "hata": self._hata,
+                "hiz": self._hiz, "hata": self._hata, "yukleme": self._yukleme(),
             }
 
     def aktif(self):
@@ -283,6 +446,7 @@ class YerelMotor:
         except Exception as e:
             port = None
             hata = f"Motor başlatılamadı: {e}"
+        tahmin = yukleme_tahmini_sn(gguf)
         with self._kilit:
             self._nesil += 1
             nesil = self._nesil
@@ -294,6 +458,9 @@ class YerelMotor:
             self._cpu_moe = cpu_moe
             self._hiz = None
             self._hata = hata
+            self._yukleme_bas = time.monotonic()
+            self._yukleme_tahmin = tahmin
+            self._yukleme_sure = None
         self._yay()
         if port:
             threading.Thread(target=self._calistir, args=(nesil, port, gguf, baglam, cpu_moe), daemon=True).start()
@@ -306,6 +473,7 @@ class YerelMotor:
                 komut, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE, creationflags=NO_WINDOW,
             )
+            isi_baglat(proc)
         except Exception as e:
             self._ayarla(nesil, durum="hata", hata=f"Motor başlatılamadı: {e}")
             return
@@ -333,10 +501,14 @@ class YerelMotor:
         url = f"http://127.0.0.1:{port}/health"
         acici = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         bitis = time.monotonic() + HAZIR_ZAMAN_ASIMI
+        son_yayin = time.monotonic()
         while time.monotonic() < bitis:
             with self._kilit:
                 if nesil != self._nesil:
                     return
+            if time.monotonic() - son_yayin >= YUKLEME_YAYIN_ARALIK:  # arayüz yüzdeyi güncellesin
+                son_yayin = time.monotonic()
+                self._yay()
             kod = proc.poll()
             if kod is not None:
                 okuyucu.join(timeout=2)
@@ -345,7 +517,10 @@ class YerelMotor:
             try:
                 with acici.open(url, timeout=2) as r:
                     if r.status == 200:
-                        self._ayarla(nesil, durum="hazir")
+                        with self._kilit:
+                            sure = time.monotonic() - (self._yukleme_bas or time.monotonic())
+                        if self._ayarla(nesil, durum="hazir", yukleme_sure=sure):
+                            yukleme_suresi_kaydet(gguf, sure)
                         break
             except Exception:
                 pass

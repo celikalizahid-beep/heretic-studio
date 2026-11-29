@@ -99,6 +99,8 @@ tr:last-child td{border-bottom:0}
 pre.log{margin:0;background:#08090c;border:1px solid var(--line);border-radius:10px;padding:14px;height:420px;overflow:auto;font:12.5px/1.45 var(--mono);color:#c9cfdb;white-space:pre-wrap;word-break:break-word}
 .progress-big{height:10px;border-radius:9px;background:var(--line);overflow:hidden}
 .progress-big>div{height:100%;background:linear-gradient(90deg,var(--accent),#c04bff);transition:width .5s}
+.progress-big.belirsiz>div{width:30%;transition:none;animation:belirsiz 1.4s ease-in-out infinite}
+@keyframes belirsiz{0%{margin-left:-30%}100%{margin-left:100%}}
 /* sohbet */
 .chat-wrap{display:grid;grid-template-columns:300px minmax(0,1fr);gap:16px;height:calc(100vh - 170px);min-height:480px}
 .chat-side{overflow:auto}
@@ -375,7 +377,7 @@ details summary{cursor:pointer;color:var(--muted);margin:6px 0 12px}
 
     <!-- MODELLER -->
     <section class="view" id="v-modeller">
-      <div class="row" style="margin-bottom:4px"><h1>Modeller</h1><span class="spacer"></span><button class="btn sm" id="btnModelRefresh">↻ Yenile</button><button class="btn pri sm" id="btnModelAdd">＋ Model ekle</button></div>
+      <div class="row" style="margin-bottom:4px"><h1>Modeller</h1><span class="spacer"></span><button class="btn sm" id="btnModelRefresh">↻ Yenile</button><button class="btn sm" id="btnGgufAdd" title="Bilgisayardaki bir .gguf model dosyasını ekler (Ajan sekmesindeki yerel motor için)">＋ GGUF ekle</button><button class="btn pri sm" id="btnModelAdd">＋ Model ekle</button></div>
       <p class="sub">Klasördeki kaydedilmiş modeller ve sonradan eklediğiniz model klasörleri.</p>
       <div class="list" id="modelList"><div class="empty">Yükleniyor…</div></div>
     </section>
@@ -790,15 +792,15 @@ function renderModels(){
   if (!S.durum?.klasor){ box.innerHTML = `<div class="card empty">Önce Ana Sayfa'dan bir klasör seçin.</div>`; return; }
   if (!S.modeller.length){ box.innerHTML = `<div class="card empty">Kayıtlı model yok.<br>Yeni bir model yapıp kaydedin ya da "Model ekle" ile mevcut bir model klasörü ekleyin.</div>`; return; }
   box.innerHTML = S.modeller.map((m, i) => `<div class="card item">
-    <div style="width:42px;height:42px;border-radius:11px;background:var(--accent-bg);display:grid;place-items:center;font-size:20px;flex:none">${m.tip === "lora" ? "🧩" : "🧠"}</div>
+    <div style="width:42px;height:42px;border-radius:11px;background:var(--accent-bg);display:grid;place-items:center;font-size:20px;flex:none">${m.tip === "lora" ? "🧩" : m.tip === "gguf" ? "📦" : "🧠"}</div>
     <div style="flex:1;min-width:0">
       <div class="t">${esc(m.ad)} ${m.kayitli ? chip("eklendi","acc") : ""} ${m.eksik ? chip("klasör bulunamadı","bad") : ""}</div>
-      <div class="m">${m.tip === "lora" ? "LoRA eki" : "Tam model"}${m.boyut_gb ? " · " + m.boyut_gb + " GB" : ""}${m.degisim ? " · " + fmtDate(m.degisim) : ""}${m.kaynak ? " · kaynak: " + esc(m.kaynak) : ""}</div>
+      <div class="m">${m.tip === "lora" ? "LoRA eki" : m.tip === "gguf" ? "GGUF model (Ajan)" : "Tam model"}${m.boyut_gb ? " · " + m.boyut_gb + " GB" : ""}${m.degisim ? " · " + fmtDate(m.degisim) : ""}${m.kaynak ? " · kaynak: " + esc(m.kaynak) : ""}</div>
       <div class="mini" style="word-break:break-all">${esc(m.yol)}</div>
     </div>
     <div class="row" style="flex:none">
-      ${m.eksik ? "" : `<button class="btn pri sm" data-chat="${i}">💬 Sohbet</button>
-      <button class="btn sm" data-retrain="${i}" title="Bu modeli temel alıp Heretic'i yeniden çalıştırır">🔁 Yeniden işle</button>
+      ${m.eksik ? "" : (m.tip === "gguf" ? "" : `<button class="btn pri sm" data-chat="${i}">💬 Sohbet</button>
+      <button class="btn sm" data-retrain="${i}" title="Bu modeli temel alıp Heretic'i yeniden çalıştırır">🔁 Yeniden işle</button>`) + `
       <button class="btn sm ghost" data-show="${i}">Klasörde göster</button>`}
       ${m.kayitli ? `<button class="btn sm ghost" data-remove="${i}">Listeden çıkar</button>` : ""}
     </div></div>`).join("");
@@ -808,6 +810,7 @@ function renderModels(){
   $$("[data-remove]").forEach(b => b.onclick = async () => { await api("/api/model-cikar", {yol:S.modeller[+b.dataset.remove].yol}); loadModels(); });
 }
 $("#btnModelRefresh").onclick = loadModels;
+$("#btnGgufAdd").onclick = ggufEkle;
 $("#btnModelAdd").onclick = async () => {
   if (!S.durum?.klasor){ toast("Önce Heretic klasörü seçin.", "bad"); return; }
   const r = await api("/api/klasor-sec", {baslik:"Eklenecek model klasörünü seçin (içinde config.json olmalı)"});
@@ -817,7 +820,7 @@ $("#btnModelAdd").onclick = async () => {
 };
 function renderSuggest(){
   const base = ["Qwen/Qwen3-4B-Instruct-2507","Qwen/Qwen3-8B","meta-llama/Llama-3.2-3B-Instruct","google/gemma-3-4b-it","mistralai/Mistral-7B-Instruct-v0.3"];
-  $("#modelSuggest").innerHTML = base.concat(S.modeller.filter(m=>!m.eksik).map(m => m.yol)).map(x => `<option value="${esc(x)}">`).join("");
+  $("#modelSuggest").innerHTML = base.concat(S.modeller.filter(m=>!m.eksik && m.tip !== "gguf").map(m => m.yol)).map(x => `<option value="${esc(x)}">`).join("");
 }
 
 // ---------------------------------------------------------------- çalışmalar
@@ -901,7 +904,7 @@ $("#nmBrowse").onclick = async () => { const r = await api("/api/klasor-sec", {b
 // ---------------------------------------------------------------- sohbet (kaydedilmiş modeller)
 function renderChatModels(){
   const sel = $("#chatModel"); const cur = sel.value;
-  const ms = S.modeller.filter(m => !m.eksik);
+  const ms = S.modeller.filter(m => !m.eksik && m.tip !== "gguf");   // GGUF'lar yalnızca Ajan'daki yerel motorla
   sel.innerHTML = ms.length ? ms.map(m => `<option value="${esc(m.yol)}">${esc(m.ad)}${m.tip==="lora"?" (LoRA)":""}</option>`).join("") : `<option value="">Kayıtlı model yok</option>`;
   if (cur && ms.some(m => m.yol === cur)) sel.value = cur;
   else if (S.chatState?.path && ms.some(m => m.yol === S.chatState.path)) sel.value = S.chatState.path;
@@ -1071,7 +1074,8 @@ function ajanIzinEkle(ev){
 async function ajanYukle(no, tekrar){
   const A = S.ajan, jeton = ++A.yukJeton;   // yalnızca en son çağrı uygulanır
   A.aktif = no; A.akis = []; A.araclar = {};
-  for (const [id, iz] of Object.entries(A.bekleyen)) if (iz.no === no) delete A.bekleyen[id];
+  const silinen = {};   // canlı olaylardan gelmiş açık izinler: A.bilgi.bekleyen eski olabilir, bunlar da canlı sayılır
+  for (const [id, iz] of Object.entries(A.bekleyen)) if (iz.no === no){ silinen[id] = iz; delete A.bekleyen[id]; }
   A.yukleniyor = no; A.tampon = [];
   let basarili = false;
   try {
@@ -1084,9 +1088,10 @@ async function ajanYukle(no, tekrar){
       else ajanAkisEkle({...k, type:t, no});
     }
     // geçmişte açık kalmış ama sunucuda artık bekleyen olmayan istekler kapalıdır
-    const canli = new Set(((A.bilgi && A.bilgi.bekleyen) || []).map(b => b.istek_id));
+    const canli = new Set(((A.bilgi && A.bilgi.bekleyen) || []).map(b => b.istek_id).concat(Object.keys(silinen)));
     for (const [id, iz] of Object.entries(A.bekleyen)) if (iz.no === no && !canli.has(id)){ iz.karar = "kapali"; delete A.bekleyen[id]; }
     for (const b of ((A.bilgi && A.bilgi.bekleyen) || [])) if (b.no === no) ajanIzinEkle(b);
+    for (const iz of Object.values(silinen)) if (!iz.karar && !A.bekleyen[iz.istek_id]) ajanIzinEkle({...iz, id: iz.tid});
     basarili = true;
   } catch (e){
     if (jeton === A.yukJeton) toast("Sohbet geçmişi yüklenemedi: " + (e && e.message || e), "bad");
@@ -1122,8 +1127,8 @@ function ajanOlay(ev){
       else if (A.aktif != null) ajanYukle(A.aktif);   // bağlantı kopmuşsa kaçan olayları geçmişten tamamla
       break;
     case "motor_durum":
-      A.motor = ev;
-      if (ev.durum === "hata"){ A.baslatiyor = false; toast("Motor: " + (ev.hata || "hata"), "bad"); }
+      A.motor = ev.motor || ev;
+      if (A.motor.durum === "hata"){ A.baslatiyor = false; toast("Motor: " + (A.motor.hata || "hata"), "bad"); }
       break;
     case "motor_indirme":
       if (ev.asama === "bitti"){ A.indirme = null; A.kurulu = true; A.kuruluyor = false; toast("Motor kuruldu.", "ok"); refreshStatus(); }
@@ -1173,6 +1178,28 @@ function ajanCiz(neresi){
   if (ajanKare) return;
   ajanKare = requestAnimationFrame(() => { ajanKare = 0; ajanUstCiz(); ajanListeCiz(); ajanAkisCiz(); });
 }
+function ajSure(sn){ sn = Math.max(0, Math.round(sn)); return sn < 90 ? sn + " sn" : "~" + Math.round(sn / 60) + " dk"; }
+function ajIlerleme(etiket, yuzde, kalanSn, tahmin){   // yuzde yoksa belirsiz (kayan) çubuk
+  if (yuzde == null) return `<div class="mini" style="margin-top:6px">${esc(etiket)}</div><div class="progress-big belirsiz"><div></div></div>`;
+  let t = `${etiket} · %${Math.floor(yuzde)}`;
+  if (kalanSn != null){
+    const bitis = new Date(Date.now() + kalanSn * 1000).toLocaleTimeString("tr-TR", {hour:"2-digit", minute:"2-digit"});
+    t += ` · Tahmini kalan: ${ajSure(kalanSn)} · bitiş ≈ ${bitis}`;
+  }
+  if (tahmin) t += " (tahmini)";
+  return `<div class="mini" style="margin-top:6px">${esc(t)}</div><div class="progress-big"><div style="width:${Math.min(100, Math.max(0, yuzde))}%"></div></div>`;
+}
+async function ggufEkle(){
+  if (!S.durum?.klasor){ toast("Önce Heretic klasörü seçin.", "bad"); return; }
+  const r = await api("/api/dosya-sec", {baslik:"Eklenecek GGUF model dosyasını seçin", filtre:"GGUF modelleri (*.gguf)|*.gguf"});
+  if (!r.yol) return;
+  const a = await api("/api/model-ekle", {yol:r.yol});
+  if (a._status !== 200){ toast(a.hata || "Eklenemedi", "bad"); return; }
+  toast("GGUF model eklendi.", "ok");
+  S.ajan.secGguf = r.yol;
+  await loadModels();
+  ajanCiz();
+}
 function ajanUstCiz(){
   const A = S.ajan, m = A.motor || {}, b = A.bilgi || {};
   const md = AJ_MOTOR_DURUM[m.durum] || AJ_MOTOR_DURUM.kapali, gd = AJ_GOOSE_DURUM[b.durum] || AJ_GOOSE_DURUM.durdu;
@@ -1182,32 +1209,47 @@ function ajanUstCiz(){
   const ggufler = S.modeller.filter(x => x.tip === "gguf" && !x.eksik);
   let h = `<div class="row"><b>Motor:</b>${chip(md[0], md[1])}<span class="mini">${esc(m.model || "")}${esc(hiz)}</span>
     <span class="spacer"></span>`;
+  let ilerleme = "";   // ayrı kutuda: saniyede bir değişir, üst satırı (açılır listeleri) yeniden çizdirmesin
   if (A.kuruluyor){
     const i = A.indirme || {};
-    const pct = i.toplam ? Math.min(100, i.indirilen / i.toplam * 100) : 0;
+    const pct = i.yuzde != null ? i.yuzde : (i.toplam ? Math.min(100, i.indirilen / i.toplam * 100) : null);
     const et = {indiriliyor:"İndiriliyor", dogrulaniyor:"Doğrulanıyor", aciliyor:"Açılıyor"}[i.asama] || "Hazırlanıyor";
-    h += `<span class="mini">${esc(et)}${i.toplam ? ` · ${(i.indirilen/1048576).toFixed(0)} / ${(i.toplam/1048576).toFixed(0)} MB` : ""}</span></div>
-      <div class="progress-big"><div style="width:${pct}%"></div></div>`;
+    h += `<span class="mini">${esc(et)}${i.toplam ? ` · ${(i.indirilen/1048576).toFixed(0)} / ${(i.toplam/1048576).toFixed(0)} MB` : ""}</span></div>`;
+    ilerleme = i.asama === "indiriliyor" && pct != null ? ajIlerleme("Motor indiriliyor", pct, i.kalan_sn, false) : ajIlerleme(et + "…");
   } else {
     if (A.kurulu === false) h += `<select id="ajanTur" style="width:auto" title="Motor paketi">${[["cuda12","CUDA 12"],["cuda13","CUDA 13"],["vulkan","Vulkan"]].map(([v,t]) => `<option value="${v}"${A.secTur === v ? " selected" : ""}>${t}</option>`).join("")}</select>
       <button class="btn pri sm" id="btnMotorKur">Motoru indir (~726 MB)</button>`;
     if (ggufler.length) h += `<select id="ajanGguf" style="width:auto;max-width:260px">` +
       ggufler.map(x => `<option value="${esc(x.yol)}"${A.secGguf === x.yol ? " selected" : ""}>${esc(x.ad)}</option>`).join("") + `</select>`;
+    h += `<button class="btn sm" id="btnAjanGgufEkle" title="Bilgisayardaki bir .gguf model dosyasını listeye ekler">＋ GGUF ekle</button>`;
     h += `<button class="btn ${A.kurulu === false ? "" : "pri"} sm" id="btnAjanBaslat"${A.baslatiyor || b.durum === "bagli" || b.durum === "baglaniyor" ? " disabled" : ""}>${A.baslatiyor ? "Başlatılıyor…" : "Ajanı başlat"}</button>`;
     if (aktif) h += `<button class="btn sm" id="btnMotorKapat">Motoru kapat</button>`;
     h += `</div>`;
+    if (m.durum === "yukleniyor"){
+      const y = m.yukleme;
+      ilerleme = y ? ajIlerleme("Model yükleniyor", y.yuzde, Math.max(0, y.tahmini_sn - y.gecen_sn), y.tahmin) : ajIlerleme("Model yükleniyor…");
+    } else if (m.durum === "hazir" && (b.durum === "baglaniyor" || (A.baslatiyor && b.durum !== "bagli"))){
+      ilerleme = ajIlerleme("Goose bağlanıyor…");
+    } else if (A.baslatiyor && m.durum !== "hata"){
+      ilerleme = ajIlerleme("Başlatılıyor…");
+    }
   }
-  h += `<div class="row"><b>Goose:</b>${chip(gd[0], gd[1])}<span class="mini">${esc(b.hata || "")}${esc(k)}</span></div>`;
-  if (m.durum === "hata" && m.hata) h += `<div class="mini" style="color:var(--bad)">${esc(m.hata)}</div>`;
+  const gooseYok = A.goose === null && b.durum !== "bagli"
+    ? ` <span class="mini" style="color:var(--bad)">Goose bulunamadı. <a href="https://github.com/aaif-goose/goose/releases" target="_blank" rel="noopener">Goose'u indirin</a>, kurun ve uygulamayı yeniden açın.</span>` : "";
+  h += `<div class="row"><b>Goose:</b>${chip(gd[0], gd[1])}<span class="mini" style="white-space:pre-line">${esc(b.hata || "")}${esc(k)}</span>${gooseYok}</div>`;
+  if (m.durum === "hata" && m.hata) h += `<div class="mini" style="color:var(--bad);white-space:pre-line">${esc(m.hata)}</div>`;
+  h += `<div id="ajanIlerleme"></div>`;
   if (h !== A.ustHtml){   // değişmediyse yeniden çizme: açık açılır listeler/seçimler bozulmasın
-    A.ustHtml = h;
+    A.ustHtml = h; A.ilerHtml = null;
     $("#ajanBar").innerHTML = h;
     if ($("#btnMotorKur")) $("#btnMotorKur").onclick = () => motorKur(A.secTur);
     if ($("#ajanTur")) $("#ajanTur").onchange = e => { A.secTur = e.target.value; };
     if ($("#ajanGguf")) $("#ajanGguf").onchange = e => { A.secGguf = e.target.value; };
+    if ($("#btnAjanGgufEkle")) $("#btnAjanGgufEkle").onclick = ggufEkle;
     if ($("#btnAjanBaslat")) $("#btnAjanBaslat").onclick = ajanBaslat;
     if ($("#btnMotorKapat")) $("#btnMotorKapat").onclick = motorKapat;
   }
+  if (ilerleme !== A.ilerHtml){ A.ilerHtml = ilerleme; $("#ajanIlerleme").innerHTML = ilerleme; }
   const bagli = b.durum === "bagli";
   $("#btnAjanGonder").disabled = !bagli || A.aktif == null || A.tur != null;
   $("#btnAjanGonder").hidden = A.tur != null;
@@ -1303,7 +1345,7 @@ async function ajanBaslat(){
   const A = S.ajan; A.baslatiyor = true; ajanCiz("ust");
   const g = A.secGguf || ($("#ajanGguf") && $("#ajanGguf").value);
   const r = await api("/api/ajan/baslat", g ? {yol:g} : {});
-  if (r._status !== 200){ A.baslatiyor = false; toast(r.hata || "Ajan başlatılamadı", "bad"); }
+  if (r._status !== 200){ A.baslatiyor = false; if (r.goose_yok) A.goose = null; toast(r.hata || "Ajan başlatılamadı", "bad"); }
   ajanCiz("ust");
 }
 async function motorKur(tur){
@@ -1369,7 +1411,7 @@ $("#btnAjanKlasor").onclick = () => {
 // ---------------------------------------------------------------- kapanış
 $("#btnKapat").onclick = async () => {
   const running = S.job && S.job.state === "calisiyor";
-  const ok = await confirmBox("Uygulama kapatılsın mı?", running ? "Çalışan Heretic işlemi de kapatılacak! (Biten denemeler kayıtlıdır.)" : "Yüklü sohbet modeli de kapatılır.", [{label:"Vazgeç",value:false},{label:"Kapat",value:true,cls:running?"bad":"pri"}]);
+  const ok = await confirmBox("Uygulama kapatılsın mı?", running ? "Çalışan Heretic işlemi de kapatılacak! (Biten denemeler kayıtlıdır.) Yerel motor ve ajan da durdurulur." : "Yüklü sohbet modeli, yerel motor ve ajan da durdurulur.", [{label:"Vazgeç",value:false},{label:"Kapat",value:true,cls:running?"bad":"pri"}]);
   if (!ok) return;
   await api("/api/kapat", {});
   document.body.innerHTML = `<div style="margin:auto;text-align:center;color:var(--muted)"><h1 style="color:var(--text)">Heretic Studio kapandı</h1>Bu pencereyi kapatabilirsiniz. Tekrar açmak için masaüstündeki “Heretic Studio” kısayolunu kullanın.</div>`;

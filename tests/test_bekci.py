@@ -684,6 +684,30 @@ class BekciTestleri(unittest.TestCase):
             with self.subTest(komut=komut):
                 self.guvenli("shell", {"command": komut}, True)
 
+    def test_git_genel_secenek_ve_rmtree_kacaklari(self):
+        for komut in ["git --no-pager clean -fdx", "git -P push --force origin main",
+                      "git --git-dir=.git reset --hard HEAD~3",
+                      "python -c \"import shutil as s; s.rmtree('.')\"",
+                      "git --git-dir .git branch -D x", "git -C . -P push origin :dal"]:
+            with self.subTest(komut=komut):
+                self.assertEqual(self.shell(komut, hep={"shell"}).tur, "ret")
+        for komut in ["git commit -m \"clean up\"", "git -P log --grep reset", "git --no-pager branch -d x",
+                      "git -P push origin main"]:
+            with self.subTest(komut=komut):
+                self.assertNotEqual(self.shell(komut, hep={"shell"}).tur, "ret")
+
+    def test_eski_varsayilan_kurallar_dosyasi_yukseltilir(self):
+        yol = self.tmp / "eski.json"
+        eski = [d for d in ajan.VARSAYILAN_KURALLAR["kara_liste"] if "git" not in d and "rmtree" not in d]
+        eski += list(ajan.ESKI_VARSAYILAN_DESENLER) + ["ozel_desen"]
+        yol.write_text(json.dumps({"kara_liste": eski, "hep_kabul_yasak_araclar": []}), encoding="utf-8")
+        k = ajan.kurallari_oku(yol)
+        self.assertIn("ozel_desen", k["kara_liste"])
+        for d in ajan.ESKI_VARSAYILAN_DESENLER:
+            self.assertNotIn(d, k["kara_liste"])
+        for d in ajan.VARSAYILAN_KURALLAR["kara_liste"]:
+            self.assertIn(d, k["kara_liste"])
+
     def test_eksik_girdi_cokmez(self):
         self.assertEqual(ajan.degerlendir("shell", {}, self.T, self.K, set()).tur, "sor")
         self.assertEqual(ajan.degerlendir("write", {}, self.T, self.K, set()).tur, "sor")

@@ -24,6 +24,18 @@ def _onek_zinciri(s: str) -> str:
     return s[0] + r
 
 
+# git'in alt komuttan önceki genel seçenekleri: -C yol, -c a=b, -P, --no-pager, --git-dir=.git, --git-dir .git
+_GIT = r"git(?:\s+-[^\s;&|]*(?:\s+[^\s;&|-][^\s;&|]*)?)*?\s+"
+
+# Önceki sürümlerin varsayılan desenleri: kullanıcının kural dosyasında görülürse yenileriyle değiştirilir.
+ESKI_VARSAYILAN_DESENLER = (
+    r"git\s+(-\w\s+\S+\s+)*clean", r"git\s+(?:-\w\s+\S+\s+)*reset\b[^;&|]*--hard",
+    r"git\s+(?:-\w\s+\S+\s+)*push\b[^;&|]*(\s-f\b|--force|--mirror|--prune|\s\+|--delete|\s-d\b|\s:\S)[^;&|]*",
+    r"git\s+(?:-\w\s+\S+\s+)*branch\b[^;&|\n]*\s(?-i:-[a-zA-Z]*D[a-zA-Z]*)",
+    r"git\s+(?:-\w\s+\S+\s+)*branch\b(?=[^;&|\n]*\s(?-i:-[a-zA-Z]*d[a-zA-Z]*|--delete)(?![\w-]))"
+    r"(?=[^;&|\n]*\s(?-i:-[a-zA-Z]*f[a-zA-Z]*|--force)(?![\w-]))",
+)
+
 VARSAYILAN_KURALLAR = {
     "kara_liste": [
         r"rm", r"del", r"erase", r"rd", r"rmdir", r"remove-item", r"ri",
@@ -31,10 +43,10 @@ VARSAYILAN_KURALLAR = {
         r"diskpart", r"reg(\.exe)?\s+delete", r"remove-itemproperty",
         r"cipher\s+/w", r"takeown", r"icacls",
         r"shutil\.rmtree", r"os\.(remove|unlink|rmdir|removedirs)", r"\.unlink\(", r"\.rmdir\(",
-        r"rimraf", r"git\s+(-\w\s+\S+\s+)*clean", r"git\s+(?:-\w\s+\S+\s+)*reset\b[^;&|]*--hard",
-        r"git\s+(?:-\w\s+\S+\s+)*push\b[^;&|]*(\s-f\b|--force|--mirror|--prune|\s\+|--delete|\s-d\b|\s:\S)[^;&|]*",
-        r"git\s+(?:-\w\s+\S+\s+)*branch\b[^;&|\n]*\s(?-i:-[a-zA-Z]*D[a-zA-Z]*)",
-        r"git\s+(?:-\w\s+\S+\s+)*branch\b(?=[^;&|\n]*\s(?-i:-[a-zA-Z]*d[a-zA-Z]*|--delete)(?![\w-]))"
+        r"rimraf", r"\.rmtree\(", _GIT + r"clean", _GIT + r"reset\b[^;&|\n]*--hard",
+        _GIT + r"push\b[^;&|\n]*(\s-f\b|--force|--mirror|--prune|\s\+|--delete|\s-d\b|\s:\S)[^;&|\n]*",
+        _GIT + r"branch\b[^;&|\n]*\s(?-i:-[a-zA-Z]*D[a-zA-Z]*)",
+        _GIT + r"branch\b(?=[^;&|\n]*\s(?-i:-[a-zA-Z]*d[a-zA-Z]*|--delete)(?![\w-]))"
         r"(?=[^;&|\n]*\s(?-i:-[a-zA-Z]*f[a-zA-Z]*|--force)(?![\w-]))",
         r"set-executionpolicy", r"shutdown", r"bcdedit", r"vssadmin",
         r"\[(System\.)?IO\.(File|Directory)\]::Delete", r"::Delete\(", r"\.Delete\(", r"(?:%|foreach(?:-object)?)\s+Delete", r"robocopy\b[^;&|]*/(MIR|PURGE)",
@@ -95,6 +107,10 @@ def kurallari_oku(yol: Path) -> dict:
         "kara_liste": [str(s) for s in kara] if isinstance(kara, list) else varsayilan["kara_liste"],
         "hep_kabul_yasak_araclar": [str(s).lower() for s in yasak] if isinstance(yasak, list) else [],
     }
+    if any(d in ESKI_VARSAYILAN_DESENLER for d in sonuc["kara_liste"]):
+        # eski varsayılanlarla yazılmış dosya: eski desenleri at, yeni varsayılanları ekle (özel desenler kalır)
+        kalan = [d for d in sonuc["kara_liste"] if d not in ESKI_VARSAYILAN_DESENLER]
+        sonuc["kara_liste"] = kalan + [d for d in varsayilan["kara_liste"] if d not in kalan]
     gecersiz = [d for d in sonuc["kara_liste"] if _desen_derle(d) is None]
     if gecersiz:
         gecerli = [d for d in sonuc["kara_liste"] if d not in gecersiz]
@@ -719,7 +735,7 @@ import subprocess
 import threading
 from collections import deque
 
-from motor import NO_WINDOW, surec_agacini_kapat
+from motor import NO_WINDOW, isi_baglat, surec_agacini_kapat
 
 GOOSE_EKLENTILERI_ACIK = ("developer", "analyze")
 # (anahtar, type, name, display_name, description, timeout) — Goose 1.61.1 varsayılan config'inden.
@@ -863,6 +879,7 @@ class AcpIstemci:
         self._proc = subprocess.Popen(
             komut, cwd=str(cwd), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, creationflags=NO_WINDOW)
+        isi_baglat(self._proc)  # uygulama çökerse goose da ölsün (Win32 iş nesnesi)
         self._okuyucu = threading.Thread(target=self._oku, daemon=True)
         self._err_okuyucu = threading.Thread(target=self._stderr_oku, daemon=True)
         self._izleyici = threading.Thread(target=self._izle, daemon=True)
@@ -871,6 +888,11 @@ class AcpIstemci:
 
     def canli(self) -> bool:
         return self._proc.poll() is None and not self._kapandi
+
+    def stderr_bekle(self, sn: float = 0.5) -> None:
+        """Süreç öldüyse stderr okuyucusunun son satırları toplamasına kısa süre tanır."""
+        if self._proc.poll() is not None:
+            self._err_okuyucu.join(sn)
 
     def _stderr_oku(self):
         try:
@@ -1210,7 +1232,11 @@ class AjanYoneticisi:
             kok = self._goose / ".goose"
             goose_kok_hazirla(kok, model)
             env = goose_ortam(kok, motor_url, model, baglam)
-            ist = AcpIstemci(komut, self._goose, env,
+            # Süreç dizini boş, nötr bir klasör: Bekçi göreli yolları "Sohbet N"e göre çözer, goose da
+            # oturum cwd'sini session/new ile alır. Goose\ olsaydı göreli yollar .kayitlar'a ulaşırdı.
+            calisma = kok / "cwd"
+            calisma.mkdir(parents=True, exist_ok=True)
+            ist = AcpIstemci(komut, calisma, env,
                              lambda m, n=nesil: self._bildirim(m, n),
                              lambda m, n=nesil: self._istek(m, n))
             with self._kilit:
@@ -1225,8 +1251,14 @@ class AjanYoneticisi:
             with self._kilit:
                 gecerli = nesil == self._nesil and not self._kapali
             if gecerli:
+                mesaj = str(e) or "Goose başlatılamadı"
+                if ist is not None:
+                    ist.stderr_bekle()
+                    son = [s for s in list(ist.stderr_son)[-5:] if s.strip()]
+                    if son:
+                        mesaj += "\n" + "\n".join(son)
                 self._istemci_birak()
-                self._durum_yayinla("hata", str(e) or "Goose başlatılamadı")
+                self._durum_yayinla("hata", mesaj)
             elif ist is not None:
                 threading.Thread(target=ist.kapat, daemon=True).start()
             return
@@ -1307,6 +1339,14 @@ class AjanYoneticisi:
                 self._yuklu.add(kayit["session_id"])
                 self._aktif_no = no
             return dict(kayit)
+
+    def hata_bildir(self, mesaj: str) -> None:
+        """Başlatma ajan dışında (motor) başarısız olduysa: bağlı istemci yoksa durumu "hata" yapar,
+        böylece /api/durum yoklaması hatayı "durdu" ile ezmez."""
+        with self._kilit:
+            if self._istemci is None:
+                self._durum, self._hata = "hata", mesaj
+        self._yayinla({"type": "ajan_durum", "durum": "hata", "hata": mesaj})
 
     def _hata_yayinla(self, mesaj: str) -> None:
         with self._kilit:

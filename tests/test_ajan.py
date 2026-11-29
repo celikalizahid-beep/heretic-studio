@@ -437,6 +437,38 @@ class AjanTestleri(unittest.TestCase):
         self.assertIn("goose.exe", b["hata"])
         self.assertEqual(self.bul("ajan_durum")[-1]["durum"], "hata")
 
+    def test_hata_bildir_durumu_korur(self):
+        self.y.hata_bildir("Motor zamanında hazır olmadı.")
+        self.assertEqual(self.y.bilgi()["durum"], "hata")
+        self.assertEqual(self.y.bilgi()["hata"], "Motor zamanında hazır olmadı.")
+        self.assertEqual(self.bul("ajan_durum")[-1], {"type": "ajan_durum", "durum": "hata",
+                                                      "hata": "Motor zamanında hazır olmadı."})
+
+    def test_goose_cwd_notr_klasor(self):
+        cwdler = []
+
+        class Kayit(ajan.AcpIstemci):
+            def __init__(self, komut, cwd, *a, **k):
+                cwdler.append(Path(cwd))
+                super().__init__(komut, cwd, *a, **k)
+        eski = ajan.AcpIstemci
+        ajan.AcpIstemci = Kayit
+        self.addCleanup(setattr, ajan, "AcpIstemci", eski)
+        self.baslat()
+        beklenen = self.tmp / "Goose" / ".goose" / "cwd"
+        self.assertEqual(cwdler, [beklenen])
+        self.assertTrue(beklenen.is_dir())
+        self.assertEqual(list(beklenen.iterdir()), [])
+
+    def test_baslatma_hatasi_stderr_son_satirlar(self):
+        kod = "import sys; [sys.stderr.write('satir%d\\n' % i) for i in range(8)]; sys.exit(2)"
+        self.y.baslat(self.tmp, "http://127.0.0.1:1", "m", 4096, komut=[sys.executable, "-c", kod])
+        b = self.y.bilgi()
+        self.assertEqual(b["durum"], "hata")
+        self.assertIn("satir7", b["hata"])
+        self.assertIn("satir3", b["hata"])
+        self.assertNotIn("satir2", b["hata"])
+
     def test_initialize_hatasi(self):
         self.y.baslat(self.tmp, "http://127.0.0.1:1", "m", 4096, komut=[sys.executable, "-c", "pass"])
         self.assertEqual(self.y.bilgi()["durum"], "hata")

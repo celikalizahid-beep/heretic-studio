@@ -729,6 +729,84 @@ class AjanTestleri(unittest.TestCase):
         self.assertEqual([a["karar"] for a in r["araclar"]], ["otomatik_kabul", "otomatik_kabul"])
         self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "allow_once")
 
+    # ---- Atölye: read_image ile proje içi metin dosyası okuma (gerçek koşu 2) ----
+    def test_atolye_read_image_proje_ici_metin_otomatik(self):
+        self.proje = self.tmp / "proje"
+        kt = self.proje.resolve() / "app" / "src" / "Theme.kt"
+        ad = (arac_adimlari("read_image", {"path": "app/src/main/AndroidManifest.xml"}, "read image · x", tid="t1")
+              + arac_adimlari("developer__read_image", {"path": str(kt)}, tid="t2")
+              + arac_adimlari("read_image", {"path": "app\\build.gradle.kts"}, tid="t3")
+              + arac_adimlari("read_image", {"path": "app/src/main/res/values/strings.XML"}, tid="t4"))
+        sid = self.atolye(ad)
+        r = self.y.atolye_istem(sid, "yap", zaman_asimi=10)
+        self.assertEqual([a["karar"] for a in r["araclar"]], ["otomatik_kabul"] * 4)
+        self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "allow_once")
+        self.assertEqual(self.bul("ajan_izin"), [])
+
+    def test_atolye_read_image_proje_disi_metin_ret(self):
+        disari = self.tmp / "baska" / "Gizli.kt"
+        ad = (arac_adimlari("read_image", {"path": "..\\disari.xml"}, tid="t1")
+              + arac_adimlari("read_image", {"path": str(disari)}, tid="t2"))
+        sid = self.atolye(ad)
+        r = self.y.atolye_istem(sid, "yap", zaman_asimi=10)
+        self.assertEqual([a["karar"] for a in r["araclar"]], ["otomatik_ret"] * 2)
+        self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "reject_once")
+        self.assertIn("proje dışı", self.a_bul("karar")[0]["neden"])
+        self.assertEqual(self.bul("ajan_izin"), [])
+
+    def test_atolye_read_image_gercek_resim_kart(self):
+        sid = self.atolye(arac_adimlari("read_image", {"path": "app/src/main/res/mipmap-hdpi/ic.png"}))
+        t, sonuc = self.arka_istem(sid, zaman_asimi=10)
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_izin")))
+        iz = self.bul("ajan_izin")[0]
+        self.assertEqual((iz["no"], iz["arac"]), ("atolye", "read_image"))
+        self.assertTrue(self.y.izin_cevapla(iz["istek_id"], "ret", no="atolye"))
+        t.join(10)
+        self.assertEqual(sonuc["r"]["araclar"][0]["karar"], "ret")
+
+    def test_atolye_read_image_onay_modunda_kart(self):
+        sid = self.atolye(arac_adimlari("read_image", {"path": "app/A.kt"}), onay=True)
+        t, sonuc = self.arka_istem(sid, zaman_asimi=10)
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_izin")))
+        self.assertTrue(self.y.izin_cevapla(self.bul("ajan_izin")[0]["istek_id"], "kabul", no="atolye"))
+        t.join(10)
+        self.assertEqual(sonuc["r"]["araclar"][0]["karar"], "kabul")
+
+    # ---- Atölye: yanıtlanmayan izin kartı (gerçek koşu 1) ----
+    def test_atolye_izin_bekliyor_sid(self):
+        sid = self.atolye(arac_adimlari("memory__remember", {"bilgi": "x"}))
+        self.assertFalse(self.y.atolye_izin_bekliyor({sid}))
+        t, sonuc = self.arka_istem(sid, zaman_asimi=10)
+        self.assertTrue(self.bekle(lambda: self.bul("ajan_izin")))
+        self.assertTrue(self.y.atolye_izin_bekliyor({sid}))
+        self.assertFalse(self.y.atolye_izin_bekliyor({"baska"}))
+        self.assertTrue(self.a_bul("izin"))   # Atölye'ye kart bildirimi
+        self.assertEqual(self.a_bul("izin")[0]["id"], "t1")
+        self.assertTrue(self.y.izin_cevapla(self.bul("ajan_izin")[0]["istek_id"], "kabul", no="atolye"))
+        t.join(10)
+        self.assertFalse(self.y.atolye_izin_bekliyor({sid}))
+
+    def test_atolye_kart_zaman_asiminda_otomatik_ret(self):
+        sid = self.atolye(arac_adimlari("memory__remember", {"bilgi": "x"}))
+        self.y.ATOLYE_KART_ZAMAN_ASIMI = 0.3
+        bas = time.time()
+        r = self.y.atolye_istem(sid, "yap", zaman_asimi=10)
+        self.assertLess(time.time() - bas, 5)
+        self.assertEqual(r["stopReason"], "end_turn")
+        self.assertEqual(r["araclar"][0]["karar"], "otomatik_ret")
+        self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "reject_once")
+        self.assertEqual(len(self.bul("ajan_izin")), 1)
+        k = self.bul("ajan_karar")[-1]
+        self.assertEqual((k["no"], k["id"], k["karar"]), ("atolye", "t1", "ret"))   # arayüz kartı kapatır
+        self.assertIn("yanıtlanmadı", k["neden"])
+        ak = self.a_bul("karar")[-1]
+        self.assertEqual(ak["karar"], "otomatik_ret")
+        self.assertIn("yanıtlanmadı", ak["neden"])
+        self.assertFalse(self.y.izin_bekliyor())
+
+    def test_atolye_kart_varsayilan_zaman_asimi_10_dk(self):
+        self.assertEqual(ajan.AjanYoneticisi.ATOLYE_KART_ZAMAN_ASIMI, 600)
+
     def test_atolye_kind_iki_kaynaktan(self):
         # istek kind'i "read", bildirim kind'i "execute": ikisi de denetlenir (a or b değil)
         ad = arac_adimlari("tree", {"path": "."})

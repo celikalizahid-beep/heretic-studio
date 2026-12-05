@@ -1162,6 +1162,37 @@ def _atolye_okuma_araci_mi(ad: str) -> bool:
     return kok in ATOLYE_OKUMA_ARACLARI
 
 
+# Yol argümanlı dosya okuyucular. Model read_image'ı kaynak dosya okuyucu gibi kullanıyor (gerçek koşu 2):
+# yol proje içi bir metin dosyasıysa okuma sayılır (otomatik kabul), proje dışıysa ret; gerçek resim karta.
+ATOLYE_DOSYA_OKUMA_ARACLARI = frozenset({"read_image", "read_file"})
+ATOLYE_METIN_UZANTILARI = frozenset({".kt", ".kts", ".xml", ".java", ".json", ".properties", ".md", ".txt",
+                                     ".pro", ".gradle"})
+
+
+def _atolye_dosya_okuma(adlar: list, girdi, cwd: Path) -> "str | None":
+    """Metin dosyası okuyan read_image/read_file çağrısı: "ic" (proje içi), "dis" (proje dışı); değilse None."""
+    if not adlar or not isinstance(girdi, dict):
+        return None
+    for ad in adlar:
+        onek, _, kok = str(ad).lower().rpartition("__")
+        if onek not in ("", "developer") or kok not in ATOLYE_DOSYA_OKUMA_ARACLARI:
+            return None
+    yollar = [v for k, v in girdi.items() if isinstance(k, str) and k.lower() in _YOL_ANAHTARLARI]
+    if len(yollar) != 1 or not isinstance(yollar[0], str) or not yollar[0].strip():
+        return None
+    try:
+        uzanti = Path(_uri_coz(yollar[0]).strip().strip("\"'")).suffix.lower()
+    except (OSError, ValueError):
+        return None
+    if uzanti not in ATOLYE_METIN_UZANTILARI:
+        return None
+    try:
+        goreli = _atolye_goreli(yollar[0], cwd)
+    except (OSError, ValueError):
+        return "dis"
+    return "ic" if goreli else "dis"
+
+
 def _komut_anahtari_var(obj, derinlik=0) -> bool:
     """Girdinin herhangi bir derinliğinde komut anahtarı (command/cmd/script/code) var mı?"""
     if derinlik > _DERINLIK:
@@ -1858,6 +1889,9 @@ class AjanYoneticisi:
     ATOLYE_BETIK_NEDENI = ("Atölye'de derleme betiğine komut eklenemez (Exec, commandLine, ProcessBuilder…); "
                            "derlemeyi Atölye çalıştırır")
     ATOLYE_BETIK_UYARISI = "Gradle derleme betiği değişikliği: Atölye derlerken bu betiği çalıştırır, inceleyin"
+    ATOLYE_DIS_OKUMA_NEDENI = "Atölye'de proje dışı dosya okunmaz"
+    ATOLYE_KART_ZAMAN_ASIMI = 600   # sn; yanıtlanmayan Atölye izin kartı bundan sonra reddedilir
+    ATOLYE_KART_NEDENI = "İzin kartı {dk} dakika yanıtlanmadı; otomatik reddedildi"
 
     def atolye_dinleyici(self, cb) -> None:
         """Atölye olaylarının ({"tip": "mesaj"|"arac"|"karar", "sid", ...}) gideceği callback'i ayarlar."""
@@ -1921,6 +1955,8 @@ class AjanYoneticisi:
                     if iptal_neden:
                         self._atolye_iptal(ist, sid)
                         tolerans = time.monotonic() + self.ATOLYE_IPTAL_TOLERANSI
+                    else:
+                        self._atolye_kart_zaman_asimi(ist, sid)
                 elif time.monotonic() >= tolerans:
                     break   # ajan iptali kapatmadı: yine de dön (geç gelen yanıt yok sayılır)
         finally:
@@ -2048,9 +2084,12 @@ class AjanYoneticisi:
         # derleme betikleri: Atölye'nin gradlew'u çalıştırır -> komut deseni ret, kalan her yazma karta
         betik = yazma and any(atolye_betik_mi(y, cwd) for y in hedefler)
         betik_komut = betik and _metinde_desen(girdi_, ATOLYE_BETIK_KOMUT_RX)
+        # read_image/read_file ile metin dosyası okuma: proje içi okuma sayılır, proje dışı reddedilir
+        dosya_okuma = None if (yazma or shell) else _atolye_dosya_okuma(adlar, girdi_, cwd)
         # otomatik kabul yalnız izin listesinde: yazma araçları ve bilinen salt-okuma araçları
         # (gerçek _meta adlarının hepsi listede olmalı); kalan her araç karta düşer
-        izinli = bilinen_yazma or (bool(adlar) and all(_atolye_okuma_araci_mi(x) for x in adlar))
+        izinli = (bilinen_yazma or (bool(adlar) and all(_atolye_okuma_araci_mi(x) for x in adlar))
+                  or dosya_okuma == "ic")
         uyari = karar.uyari or ("Araç adı doğrulanamadı" if supheli else None) \
             or (self.ATOLYE_BETIK_UYARISI if betik else None)
         sonuc, neden = None, ""
@@ -2062,6 +2101,8 @@ class AjanYoneticisi:
             sonuc, neden = "otomatik_ret", self.ATOLYE_KORUNAN_NEDENI
         elif betik_komut:
             sonuc, neden = "otomatik_ret", self.ATOLYE_BETIK_NEDENI
+        elif dosya_okuma == "dis":
+            sonuc, neden = "otomatik_ret", self.ATOLYE_DIS_OKUMA_NEDENI
         elif izinli and not uyari and not onay and not betik:
             sonuc = "otomatik_kabul"
         if sonuc:
@@ -2085,7 +2126,8 @@ class AjanYoneticisi:
             return
         istek_id = uuid.uuid4().hex
         b = {"acp_id": acp_id, "secenekler": secenekler, "no": "atolye", "sid": sid, "tid": tid,
-             "arac": arac, "baslik": baslik, "girdi": girdi, "uyari": uyari, "hep_gizli": True}
+             "arac": arac, "baslik": baslik, "girdi": girdi, "uyari": uyari, "hep_gizli": True,
+             "zaman": time.monotonic()}   # ATOLYE_KART_ZAMAN_ASIMI için
         iptal = False
         with self._kilit:
             if nesil != self._nesil or self._kapali or self._durum == "hata":
@@ -2099,6 +2141,32 @@ class AjanYoneticisi:
             ist.yanitla(acp_id, {"outcome": {"outcome": "cancelled"}})
             self._atolye_karar_yaz(sid, tid, "iptal")
             self._atolye_yayinla({"tip": "karar", "sid": sid, "id": tid, "karar": "iptal"})
+        else:   # Atölye ilerlemesi "Onay bekleniyor" göstersin
+            self._atolye_yayinla({"tip": "izin", "sid": sid, "id": tid, "arac": arac, "baslik": baslik})
+
+    def atolye_izin_bekliyor(self, sidler) -> bool:
+        """Verilen Atölye oturumlarından birinin yanıt bekleyen izin kartı var mı?"""
+        sidler = set(sidler or ())
+        with self._kilit:
+            return any(b.get("sid") in sidler for b in self._bekleyen.values() if "sid" in b)
+
+    def _atolye_kart_zaman_asimi(self, ist, sid: str) -> None:
+        """ATOLYE_KART_ZAMAN_ASIMI boyunca yanıtlanmayan Atölye kartlarını reddeder (reject_once)."""
+        simdi = time.monotonic()
+        with self._kilit:
+            eski = [i for i, b in self._bekleyen.items() if b.get("sid") == sid
+                    and simdi - b.get("zaman", simdi) >= self.ATOLYE_KART_ZAMAN_ASIMI]
+            bitenler = [self._bekleyen.pop(i) for i in eski]
+            for b in bitenler:   # karar yanıttan önce yazılır (izin_cevapla ile aynı sıra)
+                self._atolye_karar_yaz(sid, b["tid"], "otomatik_ret")
+        neden = self.ATOLYE_KART_NEDENI.format(dk=max(1, round(self.ATOLYE_KART_ZAMAN_ASIMI / 60)))
+        for b in bitenler:
+            self._yanit_sec(ist, b["acp_id"], b["secenekler"], "reject_once")
+            # ana kanalda "ret": arayüz kartı kapatır (otomatik_* kararlar kart kapatmaz)
+            self._olay({"type": "ajan_karar", "no": "atolye", "id": b["tid"], "karar": "ret", "neden": neden},
+                       kaydet=False)
+            self._atolye_yayinla({"tip": "karar", "sid": sid, "id": b["tid"], "karar": "otomatik_ret",
+                                  "neden": neden})
 
     def _atolye_guncelle(self, sid: str, tur: str, u: dict) -> None:
         if tur == "agent_message_chunk":

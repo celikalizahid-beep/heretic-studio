@@ -634,6 +634,9 @@ def _arac_denetle() -> dict:
 _ATLA_DIZIN = {".gradle", "build", ".atolye", ".idea", ".git"}
 _ISTEM_DOSYA_SINIRI = 200_000   # bundan büyük dosyalar isteme konmaz
 _HATA_DOSYA = re.compile(r"((?:file:///)?(?:[A-Za-z]:)?[^\s:*?\"<>|]*\.(?:kt|kts|java|xml|gradle|properties))(?::\d+)")
+# aapt: birleşik (merged) values.xml / values-night-v8.xml satırları veya kaynak bağlama hatası
+_KAYNAK_HATASI = re.compile(r"/values(?:-[\w-]+)?/values(?:-[\w-]+)?\.xml|resource linking failed|"
+                            r"processDebugResources", re.IGNORECASE)
 
 
 def _hata_yolu(ham: str) -> str:
@@ -717,9 +720,40 @@ class Atolye:
     VARSAYILAN_AJAN_SN = 60
     GUNLUK_ARALIK = 0.1           # günlük olayları en çok 10/sn
     GUNLUK_DOSYA_SINIRI = 1_000_000
-    KURALLAR = ("Only edit files inside this project; Kotlin + Jetpack Compose; package {paket}; "
-                "do not run shell commands (Atolye builds the app itself). "
-                "Do not touch gradlew*, gradle/wrapper or .atolye. Write complete, compilable files.")
+    KURALLAR = (
+        "Only edit files inside this project; Kotlin + Jetpack Compose; package {paket} "
+        "(main file: {ana}); do not run shell commands (Atolye builds the app itself). "
+        "Do not touch gradlew*, gradle/wrapper or .atolye. Write complete, compilable files.\n"
+        "Template facts:\n"
+        "- The build configuration is final and already correct: AGP 9.5.3, Kotlin 2.4.21 with the "
+        "org.jetbrains.kotlin.plugin.compose plugin, compileSdk 36, targetSdk 36, minSdk 26, "
+        "Compose BOM 2026.06.01; material3, ui, foundation and activity-compose come via the BOM.\n"
+        "- NEVER rewrite or edit build.gradle(.kts), app/build.gradle.kts, settings.gradle(.kts), "
+        "gradle.properties or libs.versions.toml. Never add kotlinOptions, composeOptions or "
+        "kotlinCompilerExtensionVersion. Only if a library is truly needed, add a single line "
+        "implementation(\"androidx.compose.<group>:<artifact>\") (BOM-managed, no version) to app/build.gradle.kts.\n"
+        "- Theming ONLY in Kotlin: MaterialTheme(colorScheme = darkColorScheme(...)) (or lightColorScheme). "
+        "Do not create or modify res/values*/themes.xml or colors.xml; the template has no themes.xml and "
+        "AndroidManifest.xml must keep android:theme=\"@android:style/Theme.Material.Light.NoActionBar\". "
+        "Never use XML Theme.Material3.* / Theme.MaterialComponents.* styles or attrs like colorPrimaryVariant "
+        "(that XML library is not in the project).\n"
+        "- Do not name a file, class or val Typography; if you use one, import "
+        "androidx.compose.material3.Typography explicitly. No package attribute in AndroidManifest.xml.")
+    PLAN_KURALLARI = (
+        "Planning rules: a simple app needs 1-3 steps; a single step that edits MainActivity.kt is fine. "
+        "Do NOT add steps for project configuration/Gradle, themes.xml/colors.xml, icons, "
+        "string resources only, tests or verification/building. In \"dosyalar\" list the real "
+        "project-relative paths each step creates or edits.")
+    DUZELTME_KURALLARI = (
+        "Fix the source/resources (Kotlin files, res/ XML, AndroidManifest.xml). Build files are off-limits: "
+        "the build configuration is correct, so do not edit build.gradle(.kts), settings.gradle(.kts), "
+        "gradle.properties or libs.versions.toml. Common fixes: for Android resource linking errors such as "
+        "'style/Theme.Material3.* not found' or 'attr/colorPrimaryVariant not found', remove the XML Material3 "
+        "theme usage (delete those <style> entries; a themes.xml may become just <resources />) and set "
+        "android:theme in AndroidManifest.xml back to the template's "
+        "@android:style/Theme.Material.Light.NoActionBar, theming in Kotlin with MaterialTheme instead. For "
+        "'kotlin.text.Typography' vs 'androidx.compose.material3.Typography', import "
+        "androidx.compose.material3.Typography explicitly or drop the custom Typography.")
 
     def __init__(self, ajan, yayinla: Callable[[dict], None]):
         self.ajan = ajan
@@ -744,6 +778,7 @@ class Atolye:
         self._hazirlik_dur = threading.Event()
         self._hazirlik_derleme = None
         self._hazirlik_son = None
+        self._izin_yayinlandi = False   # son yayınlanan durumda "izin bekleniyor" vardı
         try:
             ajan.atolye_dinleyici(self._ajan_olayi)
         except AttributeError:
@@ -760,12 +795,27 @@ class Atolye:
         with self._kilit:
             return self._calisiyor
 
+    def _izin_bekliyor(self) -> bool:
+        """Çalışan turun yanıt bekleyen izin kartı var mı? (ajan kilidi Atölye kilidi dışında alınır)"""
+        with self._kilit:
+            sidler = set(self._sidler) if self._calisiyor else set()
+        if not sidler:
+            return False
+        try:
+            return bool(self.ajan.atolye_izin_bekliyor(sidler))
+        except Exception:  # noqa: BLE001 - eski/sahte ajan
+            return False
+
     def durum(self) -> dict:
+        bekliyor = self._izin_bekliyor()
         with self._kilit:
             d = json.loads(json.dumps(self._d))
             simdi = self._bitis or time.time()
             d["gecen_sn"] = round(simdi - self._baslangic, 1) if self._baslangic else 0
             d["kalan_sn"] = self._kalan() if self._calisiyor else 0
+            bekliyor = bekliyor and self._calisiyor
+        d["bekleyen_izin"] = bekliyor
+        d["asama_detay"] = "izin bekleniyor" if bekliyor else ""
         return d
 
     def _kalan(self) -> int:
@@ -882,11 +932,22 @@ class Atolye:
         if tip == "mesaj":
             self._gunluk("ajan", _temiz(olay.get("metin") or ""))
             return
+        durum_yayinla = False
         if tip == "arac" and olay.get("durum") == "pending":
             self._gunluk("ajan", f"\n[araç] {olay.get('baslik') or olay.get('arac') or ''}\n")
+        elif tip == "izin":
+            self._gunluk("ajan", f"\n[izin] onay bekleniyor: {olay.get('baslik') or olay.get('arac') or ''}\n")
+            durum_yayinla = True
         elif tip == "karar":
             self._gunluk("ajan", f"\n[karar] {olay.get('karar')} {olay.get('neden') or ''}\n")
+            with self._kilit:
+                durum_yayinla, self._izin_yayinlandi = self._izin_yayinlandi, False
         self._yayinla(dict(olay, type="atolye_arac"))
+        if durum_yayinla:   # "Onay bekleniyor" açılır/kapanır
+            d = self.durum()
+            with self._kilit:
+                self._izin_yayinlandi = d["bekleyen_izin"]
+            self._yayinla({"type": "atolye_durum", "durum": d})
 
     # ---- genel API ----
     def _basla(self, proje_yolu: Path, tarif: str, metin: str, onay_modu: bool, yeni: bool,
@@ -1212,6 +1273,22 @@ class Atolye:
         return _temiz("".join(parcalar)[:sinir])
 
     @staticmethod
+    def _duzeltme_dosyalari(proje: Path, hata: str) -> list:
+        """Hata özetindeki proje dosyaları; aapt birleşik values*.xml hatasında projenin res/values*/*.xml
+        dosyaları ve AndroidManifest.xml (tema orada bağlanır) da eklenir."""
+        dosyalar = [_hata_yolu(m.group(1)) for m in _HATA_DOSYA.finditer(hata)]
+        if _KAYNAK_HATASI.search(hata):
+            res = proje / "app" / "src" / "main" / "res"
+            try:
+                for d in sorted(res.glob("values*")):
+                    if d.is_dir():
+                        dosyalar += [f.relative_to(proje).as_posix() for f in sorted(d.glob("*.xml"))]
+            except OSError:
+                pass
+            dosyalar.append("app/src/main/AndroidManifest.xml")
+        return dosyalar
+
+    @staticmethod
     def _plan_ozeti(plan: dict, sinir: int = 3000) -> str:
         satirlar = [f"{i}. {a['baslik']}: {a['aciklama']}" for i, a in enumerate(plan["adimlar"], 1)]
         return "\n".join(satirlar)[:sinir]
@@ -1317,7 +1394,8 @@ class Atolye:
         paket = self._paket(proje)
         with self._kilit:
             self._d["paket"] = paket
-        kurallar = self.KURALLAR.format(paket=paket)
+        ana = f"app/src/main/java/{paket.replace('.', '/')}/MainActivity.kt"
+        kurallar = self.KURALLAR.format(paket=paket, ana=ana)
 
         # 1) plan
         giris = self._asama_basla("plan", "plan")
@@ -1332,10 +1410,10 @@ class Atolye:
         plan_istemi = self._istem(
             f"You are the planner for an Android app project (Kotlin + Jetpack Compose, single module "
             f"'app', package {paket}).\n{gorev}\nProject files:\n{liste[:4000]}\n\n"
-            f"Break the work into 1-{PLAN_ADIM_SINIRI} small steps; each step lists the files it will create "
-            f"or edit. Rules for the coders: {kurallar}\n"
+            f"Break the work into small steps (at most {PLAN_ADIM_SINIRI}); each step lists the files it will "
+            f"create or edit. {self.PLAN_KURALLARI}\nRules for the coders: {kurallar}\n"
             f"Do not edit any files yourself and do not run commands. Reply with ONLY a JSON object of this "
-            f"form and nothing else:\n{sema}\n", proje, [])
+            f"form and nothing else:\n{sema}\nCurrent {ana} (the coders edit it):\n", proje, [ana])
         tekrar = ("Your previous reply was not valid JSON. Reply with ONLY a valid JSON object of this form, "
                   "no other text:\n" + sema)
         yanitlar = self._ajan_turu(dur, proje, onay, [
@@ -1345,7 +1423,6 @@ class Atolye:
         for r in yanitlar:
             plan = plan or plan_ayristir(r.get("metin") or "")
         if plan is None:
-            ana = f"app/src/main/java/{paket.replace('.', '/')}/MainActivity.kt"
             plan = {"ad": _kisa_ad(tarif), "adimlar": [{
                 "baslik": "Uygulamayı yaz" if yeni else "İsteği uygula",
                 "aciklama": tarif if yeni else metin, "dosyalar": [ana]}]}
@@ -1373,8 +1450,9 @@ class Atolye:
             istem = self._istem(
                 f"You are implementing step {i}/{n} of an Android app plan.\nRules: {kurallar}\n"
                 f"{baglam}\nPlan summary:\n{ozet}\n\nCurrent step {i}: {a['baslik']}\n{a['aciklama'][:2000]}\n"
-                f"\nEdit the project files directly with your file tools. Files for this step "
-                f"(current contents):\n", proje, a["dosyalar"])
+                f"\nEdit the project files directly with your file tools. Edit the existing code shown below "
+                f"instead of rewriting it from memory; keep `package {paket}`. Files for this step and "
+                f"{ana} (current contents):\n", proje, list(a["dosyalar"]) + [ana])
             self._ajan_turu(dur, proje, onay, [istem])
             self._ajan_sureler.append(self._asama_bitir(giris, "bitti"))
             self._yuzde(10 + 50 * i / n)
@@ -1435,12 +1513,13 @@ class Atolye:
             self._asama_ekle(f"duzeltme:{deneme}")
             self._asama_ekle(f"derleme:{deneme + 1}")
             giris = self._asama_basla("duzeltme", f"duzeltme:{deneme}")
-            dosyalar = [_hata_yolu(m.group(1)) for m in _HATA_DOSYA.finditer(hata)]
             istem = self._istem(
                 f"The Gradle build of this Android app failed (attempt {deneme}/{self.DENEME_SINIRI}). "
-                f"Fix the errors by editing the project files.\nRules: {kurallar}\n{baglam}\n"
-                f"Plan summary:\n{ozet[:2000]}\n\nBuild errors:\n{hata}\n\nRelevant files (current contents):\n",
-                proje, dosyalar)
+                f"Fix the errors by editing the project files.\n{self.DUZELTME_KURALLARI}\n"
+                f"Rules: {kurallar}\n{baglam[:800]}\n"
+                f"Plan summary:\n{ozet[:1000]}\n\nBuild errors:\n{hata[:3000]}\n\n"
+                f"Relevant files (full current contents):\n",
+                proje, self._duzeltme_dosyalari(proje, hata))
             self._ajan_turu(dur, proje, onay, [istem])
             self._ajan_sureler.append(self._asama_bitir(giris, "bitti"))
             self._yuzde(60 + 30 * deneme / self.DENEME_SINIRI)

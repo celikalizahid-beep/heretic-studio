@@ -1006,6 +1006,97 @@ class AtolyeAkisTesti(unittest.TestCase):
         self.assertEqual(son["durum"], "hata")
         self.assertIn("internet", son["hata"])
 
+    # ---- gerçek koşu düzeltmeleri (t7) ----
+    def test_istemler_sablon_gerceklerini_ve_mainactivity_icerir(self):
+        self.baslat([self.plan_cevabi(), [u("adim tamam")]])
+        _, proje = self.calistir()
+        self.assertEqual(self.a.durum()["asama"], "bitti")
+        plan, kod1, kod2 = self.istemler[:3]
+        for ist in (plan, kod1, kod2):
+            self.assertLessEqual(len(ist), atolye.Atolye.ISTEM_SINIRI)
+            for ifade in ("AGP 9.5.3", "Kotlin 2.4.21", "org.jetbrains.kotlin.plugin.compose", "compileSdk 36",
+                          "minSdk 26", "Compose BOM 2026.06.01", "NEVER rewrite or edit build.gradle",
+                          "settings.gradle", "gradle.properties", "libs.versions.toml", "kotlinOptions",
+                          "composeOptions", "kotlinCompilerExtensionVersion",
+                          "MaterialTheme(colorScheme = darkColorScheme(", "themes.xml",
+                          "Theme.Material3.", "Theme.MaterialComponents.", "colorPrimaryVariant",
+                          "@android:style/Theme.Material.Light.NoActionBar",
+                          "androidx.compose.material3.Typography"):
+                self.assertIn(ifade, ist)
+            # şablonun MainActivity.kt'si (paket yoluyla) bağlamda
+            self.assertIn("--- app/src/main/java/com/heretic/sayac/MainActivity.kt ---", ist)
+            self.assertIn("fun Ekran()", ist)
+        for ifade in ("1-3 steps", "single step", "MainActivity.kt", "project configuration", "icons",
+                      "string resources", "tests", "verification", "real"):
+            self.assertIn(ifade, plan)
+        self.assertIn("--- app/src/main/res/values/strings.xml ---", kod2)   # adımın kendi dosyası da
+        self.assertIn("instead of rewriting", kod1)
+
+    def test_duzeltici_kaynak_hatasinda_values_ve_kaynak_dosyalari(self):
+        sayac = self.tmp / "sayac.txt"
+        self.gradlew(f'if exist "{sayac}" goto ok', f'echo 1> "{sayac}"',
+                     r"if not exist app\src\main\res\values-night mkdir app\src\main\res\values-night",
+                     r"echo ^<resources^>KOYU_TEMA_ICERIGI^</resources^>> app\src\main\res\values-night\themes.xml",
+                     "echo e: file:///%CD:\\=/%/app/src/main/java/com/heretic/sayac/MainActivity.kt:3:1 Hata",
+                     "echo > Task :app:processDebugResources FAILED",
+                     "echo com.heretic.sayac.app-mergeDebugResources-35:/values-night-v8/values-night-v8.xml:20: "
+                     "error: resource attr/colorPrimaryVariant (aka com.heretic.sayac:attr/colorPrimaryVariant) "
+                     "not found.",
+                     "echo FAILURE: Build failed with an exception.",
+                     "exit /b 1", ":ok", *BASARI)
+        self.baslat([self.plan_cevabi(), [u("tamam")]])
+        self.calistir()
+        self.assertEqual(self.a.durum()["asama"], "bitti")
+        duz = self.istemler[3]
+        self.assertLessEqual(len(duz), atolye.Atolye.ISTEM_SINIRI)
+        k = duz.index("--- app/src/main/java/com/heretic/sayac/MainActivity.kt ---")
+        for dosya in ("app/src/main/res/values-night/themes.xml", "app/src/main/res/values/strings.xml",
+                      "app/src/main/AndroidManifest.xml"):
+            self.assertGreater(duz.index(f"--- {dosya} ---"), k)   # hatadaki Kotlin dosyası önce
+        self.assertIn("KOYU_TEMA_ICERIGI", duz)
+        self.assertIn('android:label="@string/app_name"', duz)   # manifestin tam içeriği
+        for ifade in ("off-limits", "Fix the source", "@android:style/Theme.Material.Light.NoActionBar",
+                      "remove the XML Material3 theme", "NEVER rewrite or edit build.gradle"):
+            self.assertIn(ifade, duz)
+
+    def test_duzeltici_kotlin_hatasinda_values_eklenmez(self):
+        sayac = self.tmp / "sayac.txt"
+        self.gradlew(f'if exist "{sayac}" goto ok', f'echo 1> "{sayac}"',
+                     "echo e: file:///%CD:\\=/%/app/src/main/java/com/heretic/sayac/MainActivity.kt:3:1 Hata",
+                     "exit /b 1", ":ok", *BASARI)
+        self.baslat([self.plan_cevabi(), [u("tamam")]])
+        self.calistir()
+        duz = self.istemler[3]
+        self.assertIn("--- app/src/main/java/com/heretic/sayac/MainActivity.kt ---", duz)
+        self.assertNotIn("--- app/src/main/res/values/strings.xml ---", duz)
+
+    def test_izin_bekleniyor_durumu_ve_kart_zaman_asimi(self):
+        self.y.ATOLYE_KART_ZAMAN_ASIMI = 1.5
+        girdi = {"bilgi": "x"}
+        kart = [{"bildirim": {"update": {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "memory",
+                                         "rawInput": girdi,
+                                         "_meta": {"goose": {"toolCall": {"toolName": "memory__remember"}}}}}},
+                {"izin": {"toolCall": {"toolCallId": "t1", "title": "memory", "rawInput": girdi},
+                          "options": [{"optionId": "allow_once", "kind": "allow_once", "name": "Allow"},
+                                      {"optionId": "reject_once", "kind": "reject_once", "name": "Reject"}]}}]
+        self.baslat([kart + self.plan_cevabi(), [u("adim tamam")]])
+        self.a.yeni(self.tmp, "Sayac", False)
+        self.assertTrue(self.bekle(lambda: self.a.durum().get("bekleyen_izin"), 20))
+        d = self.a.durum()
+        self.assertEqual(d["asama"], "plan")
+        self.assertEqual(d["asama_detay"], "izin bekleniyor")
+        # kart açılınca durum hemen yayınlanır (arayüz ETA yerine "Onay bekleniyor" gösterir)
+        self.assertTrue(any(o["durum"].get("bekleyen_izin") for o in self.bul("atolye_durum")))
+        self.assertTrue(self.bekle(lambda: not self.a.calisiyor(), 60), self.a.durum())
+        d = self.a.durum()
+        self.assertEqual(d["asama"], "bitti", d)
+        self.assertFalse(d["bekleyen_izin"])
+        self.assertEqual(d["asama_detay"], "")
+        gunluk = "".join(o["metin"] for o in self.bul("atolye_gunluk") if o["kaynak"] == "ajan")
+        self.assertIn("otomatik_ret", gunluk)
+        self.assertIn("yanıtlanmadı", gunluk)
+        self.assertIn("onay bekleniyor", gunluk)
+
     def test_durum_alanlari(self):
         d = self.a.durum()
         for k in ("proje", "asama", "adim", "adim_sayisi", "deneme", "yuzde", "gecen_sn", "kalan_sn",

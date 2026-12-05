@@ -1190,7 +1190,14 @@ def _atolye_dosya_okuma(adlar: list, girdi, cwd: Path) -> "str | None":
         goreli = _atolye_goreli(yollar[0], cwd)
     except (OSError, ValueError):
         return "dis"
-    return "ic" if goreli else "dis"
+    if not goreli:
+        return "dis"
+    # korunan yerler (.atolye, gradle/wrapper, gradlew*) ve local.properties (SDK yolu) kartta sorulur;
+    # öteki derleme betiklerini okumak zararsız
+    if (any(goreli[:len(d)] == list(d) for d in ATOLYE_KORUNAN_DIZINLER)
+            or (len(goreli) == 1 and goreli[0] in ATOLYE_KORUNAN_DOSYALAR) or goreli[-1] == "local.properties"):
+        return None
+    return "ic"
 
 
 def _komut_anahtari_var(obj, derinlik=0) -> bool:

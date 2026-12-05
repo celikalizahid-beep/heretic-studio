@@ -743,6 +743,22 @@ class AjanTestleri(unittest.TestCase):
         self.assertEqual(self.y.son_tur_sonucu.get("secilen"), "allow_once")
         self.assertEqual(self.bul("ajan_izin"), [])
 
+    def test_atolye_read_image_korunan_ve_local_properties_kart(self):
+        yollar = [".atolye/durum.json", "gradle/wrapper/gradle-wrapper.properties", "local.properties",
+                  "LOCAL.PROPERTIES::$DATA"]
+        ad = []
+        for i, y in enumerate(yollar, 1):
+            ad += arac_adimlari("read_image", {"path": y}, tid=f"t{i}")
+        sid = self.atolye(ad)
+        t, sonuc = self.arka_istem(sid, zaman_asimi=20)
+        for n in range(1, 5):
+            self.assertTrue(self.bekle(lambda: len(self.bul("ajan_izin")) >= n), n)
+            iz = self.bul("ajan_izin")[n - 1]
+            self.assertEqual((iz["no"], iz["id"]), ("atolye", f"t{n}"))
+            self.assertTrue(self.y.izin_cevapla(iz["istek_id"], "ret", no="atolye"))
+        t.join(10)
+        self.assertEqual([a["karar"] for a in sonuc["r"]["araclar"]], ["ret"] * 4)
+
     def test_atolye_read_image_proje_disi_metin_ret(self):
         disari = self.tmp / "baska" / "Gizli.kt"
         ad = (arac_adimlari("read_image", {"path": "..\\disari.xml"}, tid="t1")

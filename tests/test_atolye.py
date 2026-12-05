@@ -1026,8 +1026,9 @@ class AtolyeAkisTesti(unittest.TestCase):
             # şablonun MainActivity.kt'si (paket yoluyla) bağlamda
             self.assertIn("--- app/src/main/java/com/heretic/sayac/MainActivity.kt ---", ist)
             self.assertIn("fun Ekran()", ist)
-        for ifade in ("1-3 steps", "single step", "MainActivity.kt", "project configuration", "icons",
-                      "string resources", "tests", "verification", "real"):
+        self.assertNotIn("at most", plan)   # tek sınır ifadesi
+        for ifade in ("1-3 steps for simple apps, never more than 8", "single step", "MainActivity.kt",
+                      "project configuration", "icons", "string resources", "tests", "verification", "real"):
             self.assertIn(ifade, plan)
         self.assertIn("--- app/src/main/res/values/strings.xml ---", kod2)   # adımın kendi dosyası da
         self.assertIn("instead of rewriting", kod1)
@@ -1056,8 +1057,21 @@ class AtolyeAkisTesti(unittest.TestCase):
         self.assertIn("KOYU_TEMA_ICERIGI", duz)
         self.assertIn('android:label="@string/app_name"', duz)   # manifestin tam içeriği
         for ifade in ("off-limits", "Fix the source", "@android:style/Theme.Material.Light.NoActionBar",
-                      "remove the XML Material3 theme", "NEVER rewrite or edit build.gradle"):
+                      "remove the XML Material3 theme", "NEVER rewrite or edit build.gradle",
+                      "Do not create XML themes", "the fixer may remove the broken entries"):
             self.assertIn(ifade, duz)
+        # paylaşılan kurallar düzeltme kurallarıyla çelişmez (mutlak "değiştirme" yasağı yok)
+        self.assertNotIn("Do not create or modify", duz)
+        self.assertNotRegex(duz, r"(?i)do not (create or )?(modify|edit|touch)[^.\n]*themes\.xml")
+
+    def test_duzeltici_hata_kirpma_sonu_korur(self):
+        hata = "BAS_SATIRI\n" + "x" * 6000 + "\nvalues-night-v8.xml:20: error: SON_SATIR"
+        k = atolye._hata_kirp(hata)
+        self.assertLessEqual(len(k), 3100)
+        self.assertTrue(k.startswith("BAS_SATIRI"))
+        self.assertTrue(k.endswith("SON_SATIR"))
+        self.assertIn("[...]", k)
+        self.assertEqual(atolye._hata_kirp("kisa"), "kisa")
 
     def test_duzeltici_kotlin_hatasinda_values_eklenmez(self):
         sayac = self.tmp / "sayac.txt"
@@ -1081,13 +1095,14 @@ class AtolyeAkisTesti(unittest.TestCase):
                                       {"optionId": "reject_once", "kind": "reject_once", "name": "Reject"}]}}]
         self.baslat([kart + self.plan_cevabi(), [u("adim tamam")]])
         self.a.yeni(self.tmp, "Sayac", False)
-        self.assertTrue(self.bekle(lambda: self.a.durum().get("bekleyen_izin"), 20))
-        d = self.a.durum()
+        # kart açılınca durum hemen yayınlanır (arayüz ETA yerine "Onay bekleniyor" gösterir); yayınlanan
+        # olaylar kalıcı olduğundan anlık yoklamaya (kartın 1.5 sn'lik ömrüne) bağlı değil
+        bekleyen = lambda: [o["durum"] for o in self.bul("atolye_durum") if o["durum"].get("bekleyen_izin")]
+        self.assertTrue(self.bekle(bekleyen, 60), self.a.durum())
+        d = bekleyen()[0]
         self.assertEqual(d["asama"], "plan")
         self.assertEqual(d["asama_detay"], "izin bekleniyor")
-        # kart açılınca durum hemen yayınlanır (arayüz ETA yerine "Onay bekleniyor" gösterir)
-        self.assertTrue(any(o["durum"].get("bekleyen_izin") for o in self.bul("atolye_durum")))
-        self.assertTrue(self.bekle(lambda: not self.a.calisiyor(), 60), self.a.durum())
+        self.assertTrue(self.bekle(lambda: not self.a.calisiyor(), 120), self.a.durum())
         d = self.a.durum()
         self.assertEqual(d["asama"], "bitti", d)
         self.assertFalse(d["bekleyen_izin"])

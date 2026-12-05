@@ -1816,7 +1816,7 @@ function atolyeSatir(d, calisan){
   // izin kartı açıkken tahmin donar: süre yerine bekleme durumunu göster (10 dk yanıtsız kalırsa reddedilir)
   if (d.bekleyen_izin || Object.values(S.ajan.bekleyen).some(x => x.no === "atolye"))
     return `%${y} · Onay bekleniyor · aşağıdaki izin kartını yanıtlayın (10 dk içinde yanıtlanmazsa reddedilir)`;
-  const k =Math.max(0, (d.kalan_sn || 0) - (Date.now() - S.atolye.alindi) / 1000);
+  const k = Math.max(0, (d.kalan_sn || 0) - (Date.now() - S.atolye.alindi) / 1000);
   if (k < 1) return `%${y} · tahmin aşıldı, biraz daha sürebilir`;   // tahmini süre doldu: "~1 dk"da takılı kalmasın
   const bitis = new Date(Date.now() + k * 1000).toLocaleTimeString("tr-TR", {hour:"2-digit", minute:"2-digit"});
   return `%${y} · kalan ~${Math.max(1, Math.ceil(k / 60))} dk · bitiş ≈ ${bitis}`;

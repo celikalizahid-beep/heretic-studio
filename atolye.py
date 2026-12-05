@@ -639,6 +639,14 @@ _KAYNAK_HATASI = re.compile(r"/values(?:-[\w-]+)?/values(?:-[\w-]+)?\.xml|resour
                             r"processDebugResources", re.IGNORECASE)
 
 
+def _hata_kirp(hata: str, bas: int = 1000, son: int = 2000) -> str:
+    """Düzeltici istemi için hata özeti: baştan `bas` + sondan `son` karakter (aapt birleşik values
+    satırları çoğu zaman sondadır)."""
+    if len(hata) <= bas + son:
+        return hata
+    return hata[:bas] + "\n[...]\n" + hata[-son:]
+
+
 def _hata_yolu(ham: str) -> str:
     """Derleme hatasındaki yol parçasını dosya yoluna çevirir (file:/// URI'leri çözülür)."""
     if ham.startswith("file:///"):
@@ -733,14 +741,16 @@ class Atolye:
         "kotlinCompilerExtensionVersion. Only if a library is truly needed, add a single line "
         "implementation(\"androidx.compose.<group>:<artifact>\") (BOM-managed, no version) to app/build.gradle.kts.\n"
         "- Theming ONLY in Kotlin: MaterialTheme(colorScheme = darkColorScheme(...)) (or lightColorScheme). "
-        "Do not create or modify res/values*/themes.xml or colors.xml; the template has no themes.xml and "
-        "AndroidManifest.xml must keep android:theme=\"@android:style/Theme.Material.Light.NoActionBar\". "
-        "Never use XML Theme.Material3.* / Theme.MaterialComponents.* styles or attrs like colorPrimaryVariant "
-        "(that XML library is not in the project).\n"
+        "Do not create XML themes or theme colors (no res/values*/themes.xml or colors.xml styles); the template "
+        "has no themes.xml and AndroidManifest.xml must keep "
+        "android:theme=\"@android:style/Theme.Material.Light.NoActionBar\". Never use XML Theme.Material3.* / "
+        "Theme.MaterialComponents.* styles or attrs like colorPrimaryVariant (that XML library is not in the "
+        "project). If a broken XML theme/colors file already exists, the fixer may remove the broken entries.\n"
         "- Do not name a file, class or val Typography; if you use one, import "
         "androidx.compose.material3.Typography explicitly. No package attribute in AndroidManifest.xml.")
     PLAN_KURALLARI = (
-        "Planning rules: a simple app needs 1-3 steps; a single step that edits MainActivity.kt is fine. "
+        "Planning rules: 1-3 steps for simple apps, never more than {sinir}; a single step that edits "
+        "MainActivity.kt is fine. "
         "Do NOT add steps for project configuration/Gradle, themes.xml/colors.xml, icons, "
         "string resources only, tests or verification/building. In \"dosyalar\" list the real "
         "project-relative paths each step creates or edits.")
@@ -749,7 +759,8 @@ class Atolye:
         "the build configuration is correct, so do not edit build.gradle(.kts), settings.gradle(.kts), "
         "gradle.properties or libs.versions.toml. Common fixes: for Android resource linking errors such as "
         "'style/Theme.Material3.* not found' or 'attr/colorPrimaryVariant not found', remove the XML Material3 "
-        "theme usage (delete those <style> entries; a themes.xml may become just <resources />) and set "
+        "theme usage (you may delete those broken <style>/<item> entries in existing themes.xml/colors.xml "
+        "files; a themes.xml may become just <resources />) and set "
         "android:theme in AndroidManifest.xml back to the template's "
         "@android:style/Theme.Material.Light.NoActionBar, theming in Kotlin with MaterialTheme instead. For "
         "'kotlin.text.Typography' vs 'androidx.compose.material3.Typography', import "
@@ -1410,8 +1421,8 @@ class Atolye:
         plan_istemi = self._istem(
             f"You are the planner for an Android app project (Kotlin + Jetpack Compose, single module "
             f"'app', package {paket}).\n{gorev}\nProject files:\n{liste[:4000]}\n\n"
-            f"Break the work into small steps (at most {PLAN_ADIM_SINIRI}); each step lists the files it will "
-            f"create or edit. {self.PLAN_KURALLARI}\nRules for the coders: {kurallar}\n"
+            f"Break the work into small steps; each step lists the files it will create or edit. "
+            f"{self.PLAN_KURALLARI.format(sinir=PLAN_ADIM_SINIRI)}\nRules for the coders: {kurallar}\n"
             f"Do not edit any files yourself and do not run commands. Reply with ONLY a JSON object of this "
             f"form and nothing else:\n{sema}\nCurrent {ana} (the coders edit it):\n", proje, [ana])
         tekrar = ("Your previous reply was not valid JSON. Reply with ONLY a valid JSON object of this form, "
@@ -1517,7 +1528,7 @@ class Atolye:
                 f"The Gradle build of this Android app failed (attempt {deneme}/{self.DENEME_SINIRI}). "
                 f"Fix the errors by editing the project files.\n{self.DUZELTME_KURALLARI}\n"
                 f"Rules: {kurallar}\n{baglam[:800]}\n"
-                f"Plan summary:\n{ozet[:1000]}\n\nBuild errors:\n{hata[:3000]}\n\n"
+                f"Plan summary:\n{ozet[:1000]}\n\nBuild errors:\n{_hata_kirp(hata)}\n\n"
                 f"Relevant files (full current contents):\n",
                 proje, self._duzeltme_dosyalari(proje, hata))
             self._ajan_turu(dur, proje, onay, [istem])
